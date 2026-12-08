@@ -7,6 +7,11 @@
 # the measurement on the Mac.
 set -u
 cd "$(dirname "$0")/../.."
+# The installer copies the ARM64 Linux helpers, which link against the Steam
+# Frame root: a CI runner has none and builds the launcher without them.
+for f in build/steamarm-fex-proton-arm64 build/steamarm-fexserver-manager-arm64 build/steamarm-fex-arm64; do
+    [ -f "$f" ] || { echo "  skip  fex_proton_tool ($f not built: no Steam Frame root here)"; exit 0; }
+done
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
 check() { if eval "$2"; then echo "  ok    $1"; pass=$((pass+1)); else echo "  FAIL  $1"; fail=$((fail+1)); fi; }
