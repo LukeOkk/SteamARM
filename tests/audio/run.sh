@@ -36,11 +36,16 @@ while [ \$# -gt 0 ]; do
 done
 exec "$REAL/pulseaudio" "\${args[@]}"
 EOF
-printf '#!/bin/bash\nexec "%s/pactl" "$@"\n' "$REAL" > "$B/pactl"
-chmod +x "$B/pulseaudio" "$B/pactl"
+for tool in pactl pacat; do
+    printf '#!/bin/bash\nexec "%s/%s" "$@"\n' "$REAL" "$tool" > "$B/$tool"
+done
+chmod +x "$B/pulseaudio" "$B/pactl" "$B/pacat"
 
 # STEAMARM_BREW_PULSE: the wrappers, not SteamARM's own build of the server.
+# STEAMARM_VOICE_SOURCE=tone: the voice daemon plays a 440 Hz tone where the
+# Mac's microphone would be; no test here opens the real microphone.
 export BREW="$W/brew" STEAMARM_STATE="$W/state" XDG_RUNTIME_DIR="$W/xdg" STEAMARM_BREW_PULSE=1
+export STEAMARM_VOICE_SOURCE=tone STEAMARM_VOICE_LINGER_MS=600
 a() { scripts/audio.sh "$@"; }
 cleanup() { LXRT_ROOT="$W/steamroot" a stop >/dev/null 2>&1; pkill -f "pulseaudio.*$W" 2>/dev/null; rm -rf "$W"; }
 trap cleanup EXIT
@@ -81,11 +86,88 @@ LXRT_ROOT="$W/steamroot" a volume 30 >/dev/null 2>&1
 case "$(LXRT_ROOT="$W/steamroot" a status)" in *"running ($W/arm64root/tmp/pulse/native)"*) ok "status names the server's socket" ;;
     *) bad "status: $(LXRT_ROOT="$W/steamroot" a status)" ;; esac
 
+echo "== voice: the Mac's microphone through VoiceProcessingIO (a test tone here)"
+# Games record steamarm_voice, a source over a null sink that the voice daemon
+# (steamarm-audio voice-daemon) plays the microphone into, only while
+# somebody records (tools/audio/src/voice.rs).
+if [ "$(uname -s)" = Darwin ]; then
+    SOCK="$W/arm64root/tmp/pulse/native"
+    p() { "$REAL/pactl" -s "unix:$SOCK" "$@"; }
+    has() { p list short "$1" | cut -f2 | grep -qx "$2"; }
+    vstate() { cat "$W/state/launcher/voice.state" 2>/dev/null; }
+    npacat() { pgrep -f "pacat --playback -s unix:$W/" | wc -l | tr -d ' '; }
+    rec() { # rec FILE SECONDS: what a game recording the default source gets
+        "$REAL/parecord" -s "unix:$SOCK" --raw --format=float32le --rate=48000 --channels=1 \
+            --latency-msec=20 > "$1" 2>/dev/null &
+        local rp=$!
+        sleep "$2"; kill "$rp" 2>/dev/null; wait "$rp" 2>/dev/null
+    }
+    pcm() { # pcm FILE: frames, frames that are not silence, the longest
+        # unbroken stretch of sound (frames) and its frequency (Hz). The first
+        # pacat of a server starts cold: what came before it is silence.
+        python3 -I -c '
+import struct, sys
+d = open(sys.argv[1], "rb").read(); n = len(d) // 4
+s = struct.unpack("<%df" % n, d[:n * 4])
+best, start = (0, 0), None
+for i, v in enumerate(s + (0.0,) * 3):
+    quiet = abs(v) <= 1e-6 and all(abs(x) <= 1e-6 for x in s[i:i + 3])
+    if not quiet and start is None:
+        start = i
+    elif quiet and start is not None:
+        best = max(best, (i - start, start)); start = None
+length, at = best
+seg = s[at:at + length]
+zc = sum(1 for a, b in zip(seg, seg[1:]) if a < 0 <= b)
+print(n, sum(1 for v in s if abs(v) > 1e-6), length, round(zc * 48000 / length) if length else 0)' "$1"
+    }
+    has sources steamarm_voice && ok "steamarm_voice on the server" || bad "no steamarm_voice source"
+    [ "$(p get-default-source)" = steamarm_voice ] && ok "it is the default source" || bad "default source: $(p get-default-source)"
+    case "$(LXRT_ROOT="$W/arm64root" a status)" in *"voice: steamarm_voice "*", daemon "[0-9]*) ok "status names the voice daemon" ;;
+        *) bad "status: $(LXRT_ROOT="$W/arm64root" a status | tail -1)"; tail -5 "$W/state/logs/voice.log" 2>/dev/null ;; esac
+    [ "$(vstate)" = cerrado ] && [ "$(npacat)" = 0 ] && ok "nothing open while nobody records" || bad "before recording: $(vstate), $(npacat) pacat"
+    rec "$W/voice.raw" 2.5 &
+    recjob=$!
+    sleep 0.5
+    case "$(vstate)" in abierto*) ok "a recording opens it ($(vstate))" ;; *) bad "while recording: $(vstate)" ;; esac
+    wait "$recjob"
+    read -r frames sound run freq <<<"$(pcm "$W/voice.raw")"
+    [ "${frames:-0}" -ge 96000 ] && ok "the recording gets data in real time ($frames frames in 2.5 s)" || bad "frames in 2.5 s: ${frames:-none}"
+    [ "${run:-0}" -ge 48000 ] && [ "${freq:-0}" -ge 430 ] && [ "${freq:-0}" -le 450 ] &&
+        ok "what the daemon plays is what the game records ($run frames unbroken of a $freq Hz tone)" ||
+        bad "tone: ${sound:-0} frames, ${run:-0} unbroken, ${freq:-0} Hz"
+    sleep 1.6
+    [ "$(vstate)" = cerrado ] && [ "$(npacat)" = 0 ] && ok "closed again once nobody records" || bad "after recording: $(vstate), $(npacat) pacat"
+    rec "$W/voice2.raw" 2
+    read -r frames sound run freq <<<"$(pcm "$W/voice2.raw")"
+    [ "${run:-0}" -ge 72000 ] && [ "${freq:-0}" -ge 430 ] && [ "${freq:-0}" -le 450 ] &&
+        ok "a second recording: the tone without a gap within 0.5 s ($run of $frames frames)" ||
+        bad "second recording: ${frames:-0} frames, ${run:-0} unbroken, ${freq:-0} Hz"
+    sleep 1.6
+
+    echo "== voice: silence, not a stall, while the microphone brings nothing; off and on at run time"
+    voice_pid="$(cat "$W/state/launcher/voice.lock" 2>/dev/null)"
+    STEAMARM_VOICE_PROCESSING=0 LXRT_ROOT="$W/arm64root" a start >/dev/null 2>&1
+    ! has sources steamarm_voice && ! has sinks steamarm_voice_input && [ "$(p get-default-source)" != steamarm_voice ] &&
+        ok "STEAMARM_VOICE_PROCESSING=0 takes it away" || bad "voice still there when turned off"
+    [ -n "$voice_pid" ] && ! kill -0 "$voice_pid" 2>/dev/null && ok "and stops the daemon" || bad "daemon ${voice_pid:-?} still running"
+    STEAMARM_VOICE_SOURCE=silent LXRT_ROOT="$W/arm64root" a start >/dev/null 2>&1
+    [ "$(p get-default-source)" = steamarm_voice ] && ok "turned on again on the running server" || bad "default source after turning on: $(p get-default-source)"
+    rec "$W/silent.raw" 1.5
+    read -r frames sound run freq <<<"$(pcm "$W/silent.raw")"
+    [ "${frames:-0}" -ge 48000 ] && [ "${sound:-1}" = 0 ] && ok "silence keeps coming ($frames frames in 1.5 s)" ||
+        bad "microphone with nothing: ${frames:-none} frames, ${sound:-?} not silent"
+else
+    echo "  skip  not macOS: no VoiceProcessingIO"
+fi
+
 echo "== stop"
+voice_pid="$(cat "$W/state/launcher/voice.lock" 2>/dev/null)"
 LXRT_ROOT="$W/arm64root" a stop >/dev/null 2>&1
 sleep 0.5
 [ "$(npa)" = 0 ] && ok "stop ends the server" || bad "servers after stop: $(npa)"
 [ ! -e "$W/state/launcher/pulse.socket" ] && ok "stop forgets the server's socket" || bad "pulse.socket left"
+{ [ -z "$voice_pid" ] || ! kill -0 "$voice_pid" 2>/dev/null; } && ok "stop ends the voice daemon" || bad "voice daemon $voice_pid left"
 
 echo "== started as the SteamARM app starts it: no locale, CoreAudio loaded"
 # What the app starts gets no LANG (Launch Services sets none). With
@@ -100,6 +182,7 @@ if [ "$(uname -s)" = Darwin ]; then
     if env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp}" \
            BREW="$BREW" STEAMARM_STATE="$STEAMARM_STATE" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
            STEAMARM_BREW_PULSE=1 AUDIO_TEST_COREAUDIO=1 LXRT_ROOT="$W/arm64root" \
+           STEAMARM_VOICE_SOURCE="$STEAMARM_VOICE_SOURCE" \
            scripts/audio.sh start >"$W/log3" 2>&1 && live "$W/arm64root/tmp/pulse/native"; then
         ok "starts without LANG, CoreAudio loaded"
     else

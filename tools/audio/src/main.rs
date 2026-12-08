@@ -1,5 +1,9 @@
+mod voice;
+#[cfg(target_os = "macos")]
+mod vpio;
+
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
@@ -7,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+#[derive(Clone)]
 struct Paths {
     repo: PathBuf,
     pa: PathBuf,
@@ -19,6 +24,9 @@ struct Paths {
     daemon_conf: PathBuf,
     server_file: PathBuf,
     binary_file: PathBuf,
+    voice_lock: PathBuf,
+    voice_state: PathBuf,
+    voice_log: PathBuf,
 }
 
 fn selected(home: &Path, env_name: &str, name: &str) -> PathBuf {
@@ -73,6 +81,9 @@ fn paths() -> Paths {
         daemon_conf: launcher.join("pulse-daemon.conf"),
         server_file: launcher.join("pulse.socket"),
         binary_file: launcher.join("pulse.bin"),
+        voice_lock: launcher.join("voice.lock"),
+        voice_state: launcher.join("voice.state"),
+        voice_log: state.join("logs/voice.log"),
     }
 }
 
@@ -180,6 +191,7 @@ fn start(paths: &Paths, requested_volume: Option<&str>) -> Result<(), String> {
             daemon.display()
         ));
     }
+    let voice_on = voice_enabled(paths);
     let mut restore = Vec::new();
     if running(paths) {
         if let Some(pid) = server_pid(paths) {
@@ -237,8 +249,16 @@ fn start(paths: &Paths, requested_volume: Option<&str>) -> Result<(), String> {
                 return Err(format!("cannot add socket at {}", paths.socket.display()));
             }
         } else {
+            // The Mac's microphone through VoiceProcessingIO (voice.rs):
+            // its sink and source load before the native socket, so a game
+            // never sees the server without them.
+            let voice = if voice_on {
+                voice::config()
+            } else {
+                String::new()
+            };
             fs::write(&paths.conf, format!(
-                "load-module module-coreaudio-detect\nload-module module-native-protocol-unix socket={} auth-anonymous=1\nload-module module-always-sink\nload-module module-suspend-on-idle timeout=3\n",
+                "load-module module-coreaudio-detect\n{voice}load-module module-native-protocol-unix socket={} auth-anonymous=1\nload-module module-always-sink\nload-module module-suspend-on-idle timeout=3\n",
                 paths.socket.display()))
                 .map_err(|e| format!("write PulseAudio config: {e}"))?;
             fs::write(&paths.daemon_conf,
@@ -316,6 +336,7 @@ fn start(paths: &Paths, requested_volume: Option<&str>) -> Result<(), String> {
             &["load-module", "module-suspend-on-idle", "timeout=3"],
         );
     }
+    ensure_voice(paths, voice_on);
     follow_default(paths);
     if let Some(volume) = requested_volume.filter(|v| !v.is_empty()) {
         set_volume(paths, volume);
@@ -358,6 +379,217 @@ fn follow_default(paths: &Paths) {
     }
 }
 
+/// Games record the Mac's microphone through VoiceProcessingIO (voice.rs),
+/// so that macOS offers its Mic Modes to them. On unless
+/// STEAMARM_VOICE_PROCESSING=0 or the setting voiceProcessing is false:
+/// then PulseAudio's own CoreAudio source, as before.
+fn voice_enabled(paths: &Paths) -> bool {
+    if cfg!(not(target_os = "macos")) {
+        return false;
+    }
+    if let Ok(value) = env::var("STEAMARM_VOICE_PROCESSING") {
+        if !value.is_empty() {
+            return !matches!(
+                value.to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "no"
+            );
+        }
+    }
+    if paths.settings.is_file() {
+        if let Some(value) = command_capture(
+            paths.settings.to_str().unwrap_or_default(),
+            &["--voice-processing"],
+        ) {
+            return value != "off";
+        }
+    }
+    true
+}
+
+/// Index of the loaded module `name` whose arguments name `object`.
+fn module_index(modules: &str, name: &str, object: &str) -> Option<String> {
+    modules.lines().find_map(|line| {
+        let cols = line.split('\t').collect::<Vec<_>>();
+        (cols.get(1) == Some(&name)
+            && cols
+                .get(2)
+                .is_some_and(|args| args.split_whitespace().any(|w| w == object)))
+        .then(|| cols[0].to_owned())
+    })
+}
+
+/// The voice sink and source on a running server (loaded at runtime into a
+/// server that an older steamarm-audio started, unloaded when turned off),
+/// and the daemon that feeds them.
+fn ensure_voice(paths: &Paths, enabled: bool) {
+    let modules = pactl(paths, &["list", "modules", "short"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let sink = module_index(
+        &modules,
+        "module-null-sink",
+        &format!("sink_name={}", voice::SINK),
+    );
+    let source = module_index(
+        &modules,
+        "module-remap-source",
+        &format!("source_name={}", voice::SOURCE),
+    );
+    if !enabled {
+        stop_voice_helper(paths);
+        for index in [source, sink].into_iter().flatten() {
+            let _ = pactl(paths, &["unload-module", &index]);
+        }
+        return;
+    }
+    let loaded =
+        |result: io::Result<std::process::Output>| result.is_ok_and(|o| o.status.success());
+    let mut added = false;
+    if sink.is_none() {
+        if !loaded(pactl(
+            paths,
+            &["load-module", "module-null-sink", &voice::sink_args()],
+        )) {
+            eprintln!(
+                "audio: cannot add the voice sink; games record the Mac's microphone directly"
+            );
+            return;
+        }
+        added = true;
+    }
+    if source.is_none() {
+        if !loaded(pactl(
+            paths,
+            &["load-module", "module-remap-source", &voice::source_args()],
+        )) {
+            eprintln!(
+                "audio: cannot add the voice source; games record the Mac's microphone directly"
+            );
+            return;
+        }
+        added = true;
+    }
+    if added {
+        let _ = pactl(paths, &["set-default-source", voice::SOURCE]);
+    }
+    spawn_voice_helper(paths);
+}
+
+/// The voice daemon's pid while it runs (it holds the lock for its life).
+fn voice_helper_pid(paths: &Paths) -> Option<i32> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&paths.voice_lock)
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            None
+        }
+        Err(fs::TryLockError::WouldBlock) => fs::read_to_string(&paths.voice_lock)
+            .ok()?
+            .trim()
+            .parse()
+            .ok(),
+        Err(fs::TryLockError::Error(_)) => None,
+    }
+}
+
+/// The daemon, detached like the server (its own session, so a stop of the
+/// app's process group leaves it), its log in logs/voice.log.
+fn spawn_voice_helper(paths: &Paths) {
+    if voice_helper_pid(paths).is_some() {
+        return;
+    }
+    let Ok(exe) = env::current_exe() else {
+        return;
+    };
+    if let Some(dir) = paths.voice_log.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let Ok(log) = File::create(&paths.voice_log) else {
+        return;
+    };
+    let Ok(err) = log.try_clone() else {
+        return;
+    };
+    let child = Command::new(&paths.session)
+        .arg("detach")
+        .arg(exe)
+        .arg("voice-daemon")
+        .current_dir(&paths.repo)
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(err)
+        .spawn();
+    match child {
+        Ok(child) => drop(child),
+        Err(e) => eprintln!("audio: cannot start the voice daemon: {e}"),
+    }
+}
+
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+    fn getpgid(pid: i32) -> i32;
+}
+
+fn stop_voice_helper(paths: &Paths) {
+    if let Some(pid) = voice_helper_pid(paths).filter(|pid| *pid > 1) {
+        // It leads its own process group: its pacat and pactl go with it.
+        const SIGTERM: i32 = 15;
+        unsafe {
+            if getpgid(pid) == pid {
+                kill(-pid, SIGTERM);
+            } else {
+                kill(pid, SIGTERM);
+            }
+        }
+        for _ in 0..30 {
+            if voice_helper_pid(paths).is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let _ = fs::remove_file(&paths.voice_state);
+}
+
+fn voice_status(paths: &Paths) -> String {
+    if !voice_enabled(paths) {
+        return "voice: off (STEAMARM_VOICE_PROCESSING=0 or voiceProcessing false)".into();
+    }
+    let state = pactl(paths, &["list", "short", "sources"])
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout).lines().find_map(|line| {
+                let cols = line.split('\t').collect::<Vec<_>>();
+                (cols.get(1) == Some(&voice::SOURCE))
+                    .then(|| cols.last().copied().unwrap_or_default().to_owned())
+            })
+        });
+    let Some(state) = state else {
+        return format!(
+            "voice: no {} source on the server (run start)",
+            voice::SOURCE
+        );
+    };
+    let daemon = match voice_helper_pid(paths) {
+        Some(pid) => format!(
+            "daemon {pid}, micrófono {}",
+            fs::read_to_string(&paths.voice_state)
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_else(|_| "?".into())
+        ),
+        None => "daemon not running".into(),
+    };
+    format!("voice: {} {state}, {daemon}", voice::SOURCE)
+}
+
 fn set_volume(paths: &Paths, input: &str) {
     let volume = input.parse::<u32>().unwrap_or(100).min(100);
     let _ = pactl(
@@ -367,6 +599,7 @@ fn set_volume(paths: &Paths, input: &str) {
 }
 
 fn stop(paths: &Paths) {
+    stop_voice_helper(paths);
     if running(paths) {
         let _ = pactl(paths, &["exit"]);
     }
@@ -415,12 +648,30 @@ fn run() -> Result<(), String> {
                     },
                     default
                 );
+                println!("{}", voice_status(&paths));
             } else {
                 println!("audio: stopped");
             }
             Ok(())
         }
-        _ => Err("usage: audio.sh start [volume%] | volume N | follow | stop | status".into()),
+        "voice-daemon" => match voice::daemon(&paths) {
+            0 => Ok(()),
+            _ => Err("voice daemon failed".into()),
+        },
+        #[cfg(target_os = "macos")]
+        "voice-probe" => match vpio::probe(
+            (args.get(1).map(String::as_str) == Some("--capture"))
+                .then(|| args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2.0)),
+        ) {
+            0 => Ok(()),
+            _ => Err("VoiceProcessingIO setup failed".into()),
+        },
+        #[cfg(target_os = "macos")]
+        "mic-modes" => match vpio::mic_modes(args.get(1).map(String::as_str) == Some("--status")) {
+            0 => Ok(()),
+            _ => Err("no Mic Mode panel".into()),
+        },
+        _ => Err("usage: audio.sh start [volume%] | volume N | follow | stop | status | voice-probe [--capture SECONDS] | mic-modes [--status]".into()),
     }
 }
 

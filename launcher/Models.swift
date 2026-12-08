@@ -219,6 +219,9 @@ struct LauncherSettings: Codable, Equatable {
     var dxvkHud: String = "off"
     var audioBackend: String = "coreaudio"
     var volume: Int = 100
+    /// Games record the Mac's microphone through VoiceProcessingIO, so macOS
+    /// offers its Mic Modes (Aislamiento de voz) to them (steamarm-audio).
+    var voiceProcessing: Bool = true
     var hotkeys: [String: String] = ["screenshot": "F8", "stopApp": "", "toggleMetalHud": ""]
     var protonLog: Bool = false
     var wineDebug: String = ""
@@ -286,6 +289,7 @@ struct LauncherSettings: Codable, Equatable {
         dxvkHud = try c.decodeIfPresent(String.self, forKey: .dxvkHud) ?? "off"
         audioBackend = try c.decodeIfPresent(String.self, forKey: .audioBackend) ?? "coreaudio"
         volume = try c.decodeIfPresent(Int.self, forKey: .volume) ?? 100
+        voiceProcessing = try c.decodeIfPresent(Bool.self, forKey: .voiceProcessing) ?? true
         hotkeys = try c.decodeIfPresent([String: String].self, forKey: .hotkeys) ?? ["screenshot": "F8", "stopApp": "", "toggleMetalHud": ""]
         protonLog = try c.decodeIfPresent(Bool.self, forKey: .protonLog) ?? false
         wineDebug = try c.decodeIfPresent(String.self, forKey: .wineDebug) ?? ""

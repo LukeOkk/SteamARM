@@ -152,6 +152,10 @@ struct SettingsView: View {
                     Text("\(draft.volume)%").monospacedDigit().frame(width: 46)
                 }
             }
+            Section("Micrófono") {
+                Toggle("Modos de micrófono de macOS", isOn: $draft.voiceProcessing)
+                Text("Los juegos graban el micrófono con el procesado de voz de macOS: mientras graban, elige Aislamiento de voz en Centro de control → Modo de micrófono. Se aplica la próxima vez que se abra Steam o un juego.").font(.caption)
+            }
         case .shortcuts:
             Section("Atajos de teclado") {
                 shortcut("Captura de pantalla", "screenshot")

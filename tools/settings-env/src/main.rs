@@ -854,6 +854,19 @@ fn run() -> Result<(), String> {
             );
             Ok(())
         }
+        // steamarm-audio: games record the Mac's microphone through
+        // VoiceProcessingIO (macOS Mic Modes) unless this is off.
+        "--voice-processing" => {
+            println!(
+                "{}",
+                if setting_bool(&settings, "voiceProcessing", true) {
+                    "on"
+                } else {
+                    "off"
+                }
+            );
+            Ok(())
+        }
         "--volume" => {
             write_limits(&settings).map_err(|e| format!("write memory limit: {e}"))?;
             if let Some(volume) = audio_volume(&settings) {
@@ -875,7 +888,7 @@ fn run() -> Result<(), String> {
                 Ok(())
             }
         }
-        _ => Err(format!("unknown mode {mode}; expected --shell, --json, --volume, --emulate-modeset, --upscaling, --default-output, or --env-json-stdin")),
+        _ => Err(format!("unknown mode {mode}; expected --shell, --json, --volume, --voice-processing, --emulate-modeset, --upscaling, --default-output, or --env-json-stdin")),
     }
 }
 

@@ -26,6 +26,8 @@
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Los juegos y Steam usan el micrófono para el chat de voz.</string>
 	<key>SteamARMProjectDir</key>
 	<string>@PROJECT_DIR@</string>
 </dict>

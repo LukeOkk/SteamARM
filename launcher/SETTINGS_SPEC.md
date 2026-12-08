@@ -45,6 +45,7 @@ this stack: show them greyed out with the reason as help text, never fake.
 | display (existing) | "native" \| "vnc" | "native" | shown as "Backend de la aplicación": Ventanas nativas ↔ native, VNC ↔ vnc. Lightning JIT and Apple Hypervisor are listed disabled with their reason and are never selectable; the caption says "Modo de sesión: ZERO-VM". run-app.sh uses native windows for a program outside the x86 root even when VNC is chosen |
 | audioBackend | "coreaudio" \| "none" | "coreaudio" | sound through the Mac's output ("none": muted) |
 | volume | 0…100 | 100 | output volume of games |
+| voiceProcessing | bool | true | games record the Mac's microphone through VoiceProcessingIO (`steamarm-audio voice-daemon`, PulseAudio's default source `steamarm_voice`), the only capture path macOS offers its Mic Modes to (Centro de control → Modo de micrófono → Aislamiento de voz). The microphone opens only while a game records and closes a few seconds after; games' sound is ducked as little as macOS allows. false (or `STEAMARM_VOICE_PROCESSING=0`): PulseAudio's own CoreAudio source, as before. Read by `steamarm-settings-env --voice-processing`; applied the next time Steam or a game starts the sound server (no restart of PulseAudio needed) |
 | hotkeys | { "screenshot": "F8", "stopApp": "", "toggleMetalHud": "" } | as shown | global shortcuts handled by the launcher: screenshot of the game window (saved to ~/Pictures/SteamARM), stop the running app. Recorded like Ryujinx: click the field, press a key; "Sin asignar" when empty |
 | protonLog | bool | false | PROTON_LOG=1 (log in the guest home, button "Abrir carpeta de registros") |
 | wineDebug | string | "" | WINEDEBUG |
@@ -77,7 +78,7 @@ M. Stored as 0 for automático.
    mejoras": shaderCache, anisotropy, frameRateLimit, dxvkHud, metalHud.
    Disabled with reason: "Escala de resolución / FSR" ("Proton 11 ya no
    incluye el escalado FSR de pantalla completa"), "Suavizado de bordes".
-6. Sonido — audioBackend, volume slider.
+6. Sonido — audioBackend, volume slider. "Micrófono": voiceProcessing.
 7. Atajos — hotkeys.
 8. Registros — protonLog, wineDebug, dxvkLogLevel, vkd3dLogLevel, button
    "Abrir carpeta de registros" ($STEAMARM_STATE/logs).

@@ -460,7 +460,8 @@ build/steamarm-fex-proton-install: tools/fex-proton-install/Cargo.toml tools/fex
 	install -m 755 build/rust-fex-proton-install/release/steamarm-fex-proton-install $@
 
 audio: build/steamarm-audio
-build/steamarm-audio: tools/audio/Cargo.toml tools/audio/Cargo.lock tools/audio/src/main.rs
+build/steamarm-audio: tools/audio/Cargo.toml tools/audio/Cargo.lock tools/audio/src/main.rs \
+	tools/audio/src/voice.rs tools/audio/src/vpio.rs
 	cargo build --offline --locked --release --manifest-path tools/audio/Cargo.toml --target-dir build/rust-audio
 	install -m 755 build/rust-audio/release/steamarm-audio $@
 
