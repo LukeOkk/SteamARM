@@ -188,7 +188,9 @@ fn process_env(_pid: i32) -> Option<Vec<Vec<u8>>> {
 fn guests(root: &Path) -> Result<Vec<i32>> {
     let name = env::var("ROOTS_GUEST_NAME").unwrap_or_else(|_| "lxrun".into());
     let listing = Command::new("ps")
-        .args(["-Ao", "pid=,comm="])
+        // argv[0], not comm: macOS's ps cuts comm to 16 characters for
+        // some processes.
+        .args(["-Ao", "pid=,command="])
         .output()
         .map_err(|e| format!("cannot list processes: {e}"))?;
     if !listing.status.success() {
@@ -200,7 +202,7 @@ fn guests(root: &Path) -> Result<Vec<i32>> {
         let Some(pid) = cols.next().and_then(|s| s.parse::<i32>().ok()) else {
             continue;
         };
-        let Some(comm) = cols.last() else { continue };
+        let Some(comm) = cols.next() else { continue };
         if comm != name && !comm.ends_with(&format!("/{name}")) {
             continue;
         }

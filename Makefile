@@ -398,7 +398,27 @@ build/steamarm-run-steam-arm64: tools/steam-arm64-runner/Cargo.toml tools/steam-
 	cargo build --offline --locked --release --manifest-path tools/steam-arm64-runner/Cargo.toml --target-dir build/rust-steam-arm64-runner
 	install -m 755 build/rust-steam-arm64-runner/release/steamarm-run-steam-arm64 $@
 
-fex-proton-tool: build/steamarm-fex-proton-host build/steamarm-fex-proton-arm64 build/steamarm-ffx-x86_64
+# The ARM64 Linux helpers link against the Steam Frame root's glibc. A CI
+# runner (GitHub sets CI=true) has no Frame root: there they are left out and
+# the launcher is packaged without them; anywhere else a missing root is an
+# error, as before.
+ARM64_LINUX_TOOLS := build/steamarm-fex-proton-arm64 build/steamarm-fexserver-manager-arm64 build/steamarm-fex-arm64
+# The x86-64 helper needs Rust's x86_64-unknown-linux-musl target and LLVM's
+# clang: the release job installs neither.
+FFX_LINUX_TOOLS := build/steamarm-ffx-x86_64
+ifeq ($(CI),true)
+ifeq ($(wildcard $(STEAMARM_ARM64_SYSROOT)/usr/lib/libc.so),)
+ARM64_LINUX_TOOLS :=
+endif
+ifeq ($(wildcard $(STEAMARM_LINUX_CLANG)),)
+FFX_LINUX_TOOLS :=
+endif
+ifeq ($(wildcard $(shell rustc --print target-libdir --target x86_64-unknown-linux-musl 2>/dev/null)/libstd-*.rlib),)
+FFX_LINUX_TOOLS :=
+endif
+endif
+
+fex-proton-tool: build/steamarm-fex-proton-host $(filter build/steamarm-fex-proton-arm64,$(ARM64_LINUX_TOOLS)) $(FFX_LINUX_TOOLS)
 
 build/steamarm-fex-proton-host: tools/fex-proton-tool/Cargo.toml tools/fex-proton-tool/Cargo.lock tools/fex-proton-tool/src/main.rs tools/fex-proton-install/src/compat_path.rs
 	cargo build --offline --locked --release --manifest-path tools/fex-proton-tool/Cargo.toml --target-dir build/rust-fex-proton-tool-host
@@ -419,7 +439,7 @@ build/steamarm-ffx-x86_64: tools/fex-proton-tool/Cargo.toml tools/fex-proton-too
 	    --manifest-path tools/fex-proton-tool/Cargo.toml --target-dir build/rust-fex-proton-tool-x86_64
 	install -m 755 build/rust-fex-proton-tool-x86_64/x86_64-unknown-linux-musl/release/steamarm-fex-proton-tool $@
 
-fex-proton-install: fex-proton-tool build/steamarm-fex-proton-install build/steamarm-fexserver-manager-arm64 build/steamarm-fex-arm64
+fex-proton-install: fex-proton-tool build/steamarm-fex-proton-install $(filter-out build/steamarm-fex-proton-arm64,$(ARM64_LINUX_TOOLS))
 
 build/steamarm-fex-proton-rust-arm64.stamp: tools/fex-proton-install/Cargo.toml tools/fex-proton-install/Cargo.lock tools/fex-proton-install/src/compat_path.rs tools/fex-proton-install/src/fexserver_manager.rs tools/fex-proton-install/src/fex_wrapper.rs
 	@test -f "$(STEAMARM_ARM64_SYSROOT)/usr/lib/libc.so" || { echo "no Steam Frame/Arch ARM64 sysroot at $(STEAMARM_ARM64_SYSROOT); build the Frame root first or set STEAMARM_ARM64_SYSROOT" >&2; exit 1; }
@@ -560,12 +580,9 @@ launcher: $(LAUNCHER_BIN) launcher/Info.plist.in release-check frame-client-inst
 	    $(LAUNCHER_APP)/Contents/Resources/steamarm-run-steam-arm64
 	@install -m 755 build/steamarm-fex-proton-install \
 	    $(LAUNCHER_APP)/Contents/Resources/steamarm-fex-proton-install
-	@install -m 755 build/steamarm-fexserver-manager-arm64 \
-	    $(LAUNCHER_APP)/Contents/Resources/steamarm-fexserver-manager-arm64
-	@install -m 755 build/steamarm-fex-arm64 \
-	    $(LAUNCHER_APP)/Contents/Resources/steamarm-fex-arm64
-	@install -m 755 build/steamarm-fex-proton-arm64 \
-	    $(LAUNCHER_APP)/Contents/Resources/steamarm-fex-proton-arm64
+	@for f in $(ARM64_LINUX_TOOLS); do \
+	    install -m 755 $$f $(LAUNCHER_APP)/Contents/Resources/$${f#build/}; done
+	@[ -n "$(ARM64_LINUX_TOOLS)" ] || echo "launcher: no Steam Frame root on this CI runner: packaged without the ARM64 Linux helpers" >&2
 	@mkdir -p $(LAUNCHER_APP)/Contents/Resources/steamarm-fex-linux \
 	    $(LAUNCHER_APP)/Contents/Resources/steamarm-fex-proton \
 	    $(LAUNCHER_APP)/Contents/Resources/ffx-metalfx
@@ -577,8 +594,8 @@ launcher: $(LAUNCHER_BIN) launcher/Info.plist.in release-check frame-client-inst
 	    $(LAUNCHER_APP)/Contents/Resources/steamarm-fex-proton/
 	@install -m 644 tools/ffx-metalfx/anticheat-appids.txt \
 	    $(LAUNCHER_APP)/Contents/Resources/ffx-metalfx/anticheat-appids.txt
-	@install -m 755 build/steamarm-ffx-x86_64 \
-	    $(LAUNCHER_APP)/Contents/Resources/steamarm-ffx-x86_64
+	@for f in $(FFX_LINUX_TOOLS); do \
+	    install -m 755 $$f $(LAUNCHER_APP)/Contents/Resources/$${f#build/}; done
 	@install -m 755 build/steamarm-ffx-metalfx-install \
 	    $(LAUNCHER_APP)/Contents/Resources/steamarm-ffx-metalfx-install
 	@mkdir -p $(LAUNCHER_APP)/Contents/Resources/ffx-metalfx/x86_64-windows

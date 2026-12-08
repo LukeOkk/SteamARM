@@ -58,7 +58,7 @@ expect x86   'FEX_TSOENABLED=1'
 expect i386  'translator: FEX'
 expect steam 'command:  scripts/run-fex.sh /bin/bash /tmp/fexhome/.local/share/Steam/steam.sh'
 expect steam 'LXRT_ROOT=/tmp/lxrt-steamroot FEX_ROOTFS=/ DISPLAY=:2'
-expect steam-arm64-frame 'command:  scripts/run-native.sh /tmp/armhome/.local/share/Steam/steamrtarm64/steam' ' FEX_'
+expect steam-arm64-frame 'command:  scripts/run-steam-arm64.sh' ' FEX_'
 # The games an ARM64 client starts through FEX get the Processor settings
 # (tools/steamarm-fex-proton).
 expect steam-arm64-frame 'STEAMARM_FEXOPT_TSOENABLED=1'

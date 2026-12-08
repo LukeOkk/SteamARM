@@ -257,7 +257,9 @@ fn status() -> i32 {
 
 fn parse_processes() -> Vec<Guest> {
     let name = guest_name();
-    let Some(output) = run_output("ps", &["-Ao", "pid=,rss=,comm="]) else {
+    // argv[0], not comm: macOS's ps cuts comm to 16 characters for some
+    // processes.
+    let Some(output) = run_output("ps", &["-Ao", "pid=,rss=,command="]) else {
         return Vec::new();
     };
     output
@@ -266,7 +268,7 @@ fn parse_processes() -> Vec<Guest> {
             let mut parts = line.split_whitespace();
             let pid = parts.next()?.parse::<i32>().ok()?;
             let rss_kb = parts.next()?.parse::<u64>().unwrap_or(0);
-            let executable = parts.collect::<Vec<_>>().join(" ");
+            let executable = parts.next()?;
             let base = executable.rsplit('/').next().unwrap_or(&executable);
             (base == name || executable.ends_with(&format!("/{name}")))
                 .then_some(Guest { pid, rss_kb })

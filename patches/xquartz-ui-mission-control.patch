@@ -21,8 +21,8 @@ or making it transient, did not change what Mission Control showed
 (measured with the user). XQUARTZ_RL_MISSION_CONTROL=0 leaves it as
 before.
 diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
---- a/hw/xquartz/remoteLayerCocoa.m	2026-10-04 11:23:50
-+++ b/hw/xquartz/remoteLayerCocoa.m	2026-10-04 11:46:12
+--- a/hw/xquartz/remoteLayerCocoa.m
++++ b/hw/xquartz/remoteLayerCocoa.m
 @@ -12,6 +12,7 @@
   */
  #include <string.h>
@@ -41,7 +41,7 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
  @end
  
  @implementation XQRemoteLayerWindow
-@@ -46,6 +50,179 @@
+@@ -46,6 +50,183 @@
  static NSMutableDictionary<NSNumber *, XQRemoteLayerWindow *> *overlays;
  static id observerActive, observerUnhide;
  
@@ -61,6 +61,9 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
 +typedef int (*rl_cid_f)(void);
 +typedef int (*rl_alpha_f)(int, uint32_t, float);
 +static BOOL rl_mc_open;
++/* X11Application.m: keys held when Mission Control opens are released for
++ * the X clients, and the pointer is let go while it is open. */
++extern void XQInputMissionControl(BOOL open);
 +static NSMutableSet<NSNumber *> *rl_mc_frames;   /* made transparent */
 +
 +static void
@@ -205,6 +208,7 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
 +    if (open == rl_mc_open)
 +        return;
 +    rl_mc_open = open;
++    XQInputMissionControl(open);
 +    if (!rl_mc_frames)
 +        rl_mc_frames = [[NSMutableSet alloc] init];
 +    ErrorF("remote layer: Mission Control %s\n", open ? "open: frames under layers made transparent" : "closed");
@@ -221,7 +225,7 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
  /* A frame is put in front by the window manager's restack on every click in
   * it, by Xplugin on its own thread, and the overlay is ordered above it
   * again only afterwards: for a display frame or two the X window covered the
-@@ -392,7 +569,7 @@
+@@ -392,7 +573,7 @@
          dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
          dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
                                    100 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
@@ -230,7 +234,7 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
          dispatch_resume(timer);     /* for the life of the server */
      }
      return w;
-@@ -410,9 +587,13 @@
+@@ -410,9 +591,13 @@
                st->xid, st->ctx, st->visible, st->cx, st->cy, st->cw, st->ch,
                st->lx, st->ly, st->lw, st->lh, st->native, st->level, st->reorder);
  
@@ -244,7 +248,7 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
                  rl_presentation();
              }
              if (!w || !st->ctx)
-@@ -422,6 +603,7 @@
+@@ -422,6 +607,7 @@
              w = make_overlay();
              overlays[key] = w;
              [w release];
@@ -252,7 +256,7 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
              ErrorF("remote layer: overlay for 0x%x created (%lu live)\n", st->xid,
                     (unsigned long)overlays.count);
          }
-@@ -441,6 +623,10 @@
+@@ -441,6 +627,10 @@
                  if (NSEqualRects(sc.frame, r) && st->lw == st->cw && st->lh == st->ch)
                      covers = YES;
              w.coversScreen = covers;
@@ -263,7 +267,7 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
              w.baseLevel = st->level;
              w.top = st->top != 0;
              NSRect wr = rl_cover_frame(w, r);
-@@ -469,7 +655,9 @@
+@@ -469,7 +659,9 @@
          BOOL dropped = st->visible && w.level < before;
          BOOL placed = !dropped && w.isVisible && w.nativeBelow == st->native &&
                        (rl_level(w) > w.baseLevel || rl_is_above(w, st->native));
@@ -274,7 +278,7 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
                              w.nativeBelow != st->native)) {
              w.nativeBelow = st->native;
              [w orderWindow:NSWindowAbove relativeTo:st->native];
-@@ -488,6 +676,8 @@
+@@ -488,6 +680,8 @@
                  });
              }
          }
@@ -283,7 +287,7 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
          rl_presentation();
      }
  }
-@@ -503,6 +693,7 @@
+@@ -503,6 +697,7 @@
          [w orderOut:nil];
          [w close];
          [overlays removeObjectForKey:key];
@@ -291,9 +295,8 @@ diff -ruN a/hw/xquartz/remoteLayerCocoa.m b/hw/xquartz/remoteLayerCocoa.m
          ErrorF("remote layer: overlay for 0x%x removed (%lu live)\n", xid, (unsigned long)overlays.count);
          rl_presentation();
      }
-diff -ruN a/hw/xquartz/xpr/xprRemoteLayer.c b/hw/xquartz/xpr/xprRemoteLayer.c
---- a/hw/xquartz/xpr/xprRemoteLayer.c	2026-10-04 11:23:50
-+++ b/hw/xquartz/xpr/xprRemoteLayer.c	2026-10-04 11:27:47
+--- a/hw/xquartz/xpr/xprRemoteLayer.c
++++ b/hw/xquartz/xpr/xprRemoteLayer.c
 @@ -80,6 +80,29 @@
      });
  }
@@ -354,13 +357,10 @@ diff -ruN a/hw/xquartz/xpr/xprRemoteLayer.c b/hw/xquartz/xpr/xprRemoteLayer.c
          return;
  
      st->cx = x1 + gx;
-@@ -154,6 +163,26 @@
-         if (p->drawable.x < x2 && p->drawable.x + p->drawable.width > x1 &&
-             p->drawable.y < y2 && p->drawable.y + p->drawable.height > y1) {
-             st->top = 0;
-+            break;
-+        }
-+    }
+@@ -157,6 +166,26 @@
+             break;
+         }
+     }
 +
 +    /* All of it under a descendant's own layer: steamwebhelper's toplevel
 +     * has a layer, and the GPU process's child window, with the picture in
@@ -378,12 +378,14 @@ diff -ruN a/hw/xquartz/xpr/xprRemoteLayer.c b/hw/xquartz/xpr/xprRemoteLayer.c
 +            continue;
 +        if (ox1 <= x1 && oy1 <= y1 && ox2 >= x2 && oy2 >= y2) {
 +            st->covered = 1;
-             break;
-         }
-     }
-diff -ruN a/hw/xquartz/xpr/xprRemoteLayer.h b/hw/xquartz/xpr/xprRemoteLayer.h
---- a/hw/xquartz/xpr/xprRemoteLayer.h	2026-10-04 11:23:50
-+++ b/hw/xquartz/xpr/xprRemoteLayer.h	2026-10-04 11:27:47
++            break;
++        }
++    }
+ }
+ 
+ static void
+--- a/hw/xquartz/xpr/xprRemoteLayer.h
++++ b/hw/xquartz/xpr/xprRemoteLayer.h
 @@ -24,6 +24,7 @@
      int level;            /* CGWindowLevel of that frame */
      int reorder;          /* re-assert ordering above `native` */

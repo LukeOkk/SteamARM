@@ -1,6 +1,6 @@
 --- a/hw/xquartz/X11Application.m
 +++ b/hw/xquartz/X11Application.m
-@@ -914,6 +914,7 @@
+@@ -923,6 +923,7 @@
  
      if (isMouseOrTabletEvent) {
          static NSPoint lastpt;
@@ -8,7 +8,7 @@
          NSWindow *window = [e window];
          NSRect screen = [[[NSScreen screens] objectAtIndex:0] frame];
          BOOL hasUntrustedPointerDelta;
-@@ -975,6 +976,10 @@
+@@ -984,6 +985,10 @@
  
          /* Convert coordinate system */
          location.y = (screen.origin.y + screen.size.height) - location.y;
@@ -19,7 +19,7 @@
      }
  
      modifierFlags = [e modifierFlags];
-@@ -1361,3 +1366,150 @@
+@@ -1370,3 +1375,175 @@
      }
  }
  @end
@@ -47,6 +47,8 @@
 + * XQUARTZ_PTR_DEBUG=1 logs the changes.
 + */
 +static volatile int xq_ptr_confined, xq_ptr_hidden;
++/* Mission Control is open over the game (remoteLayerCocoa.m). */
++static volatile int xq_ptr_suspended;
 +static volatile int xq_ptr_box[4];
 +static BOOL xq_ptr_locked;
 +static id xq_ptr_observer_active, xq_ptr_observer_resign;
@@ -74,7 +76,8 @@
 +static void
 +xq_ptr_apply(void)
 +{
-+    BOOL lock = xq_ptr_enabled() && xq_ptr_confined && xq_ptr_hidden && NSApp.active;
++    BOOL lock = xq_ptr_enabled() && xq_ptr_confined && xq_ptr_hidden && NSApp.active &&
++                !xq_ptr_suspended;
 +
 +    if (!xq_ptr_observer_active) {
 +        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -100,8 +103,8 @@
 +        CGAssociateMouseAndMouseCursorPosition(true);
 +        xq_ptr_locked = NO;
 +        if (xq_ptr_debug())
-+            ErrorF("pointer: released (confined %d, hidden %d, active %d)\n",
-+                   xq_ptr_confined, xq_ptr_hidden, (int)NSApp.active);
++            ErrorF("pointer: released (confined %d, hidden %d, active %d, Mission Control %d)\n",
++                   xq_ptr_confined, xq_ptr_hidden, (int)NSApp.active, xq_ptr_suspended);
 +    }
 +}
 +
@@ -170,12 +173,35 @@
 +    CGAssociateMouseAndMouseCursorPosition(true);
 +    return YES;
 +}
++
++/* Main thread: Mission Control opened or closed over the game
++ * (remoteLayerCocoa.m). The application stays active, but Mission Control
++ * takes the keyboard and the mouse: the release of a key held when it
++ * opened never reached the X clients, and the player went on walking by
++ * himself (Counter-Strike 2, "se queda moviendose a la izquierda",
++ * 2026-12-08). Everything held is released for them, and the pointer is
++ * let go while it is open. */
++void
++XQInputMissionControl(BOOL open)
++{
++    if (open == xq_ptr_suspended)
++        return;
++    xq_ptr_suspended = open;
++    if (open) {
++        DarwinInputReleaseButtonsAndKeys(darwinKeyboard);
++        DarwinInputReleaseButtonsAndKeys(darwinPointer);
++    }
++    if (xq_ptr_debug())
++        ErrorF("pointer: Mission Control %s\n", open ? "open: keys and buttons released" : "closed");
++    xq_ptr_apply();
++}
 --- a/hw/xquartz/xpr/xprCursor.c
 +++ b/hw/xquartz/xpr/xprCursor.c
-@@ -56,6 +56,55 @@
+@@ -55,6 +55,84 @@
+     QueryBestSizeProcPtr QueryBestSize;
      miPointerSpriteFuncPtr spriteFuncs;
  } QuartzCursorScreenRec, *QuartzCursorScreenPtr;
- 
++
 +/* SteamARM: pointer confinement honoured on macOS (X11Application.m). */
 +extern void XQPointerSetConfine(int confined, int x1, int y1, int x2, int y2);
 +extern void XQPointerSetCursorHidden(int hidden);
@@ -210,34 +236,62 @@
 +}
 +
 +/* The DIX confines the X sprite (a grab with confine_to, the root window
-+ * otherwise); the macOS cursor, which is the one on screen, has to follow. */
++ * otherwise); the macOS cursor, which is the one on screen, has to follow.
++ * ConstrainCursor gives the box, CursorConfinedTo the window: a game whose
++ * window covers the whole screen (Counter-Strike 2 at the display's size)
++ * confines the pointer to a box no smaller than the screen, and that was
++ * taken for no confinement at all -- the cursor went on to the screen's
++ * corners, and a hot corner opened Mission Control in the middle of a game
++ * (2026-12-08). */
++static CurserConfinedToProcPtr QuartzSavedCursorConfinedTo;
++static Bool QuartzConfinedToWindow;
++static BoxRec QuartzConfineBox;
++
 +static void
-+QuartzConstrainCursor(DeviceIntPtr pDev, ScreenPtr pScreen, BoxPtr pBox)
++QuartzReportConfine(ScreenPtr pScreen)
 +{
 +    int ox = pScreen->x + darwinMainScreenX;
 +    int oy = pScreen->y + darwinMainScreenY;
-+    Bool whole;
++    BoxPtr pBox = &QuartzConfineBox;
++    Bool whole = pBox->x1 <= 0 && pBox->y1 <= 0 &&
++                 pBox->x2 >= pScreen->width && pBox->y2 >= pScreen->height;
 +
-+    QuartzSavedConstrainCursor(pDev, pScreen, pBox);
-+    whole = pBox->x1 <= 0 && pBox->y1 <= 0 &&
-+            pBox->x2 >= pScreen->width && pBox->y2 >= pScreen->height;
-+    XQPointerSetConfine(!whole, pBox->x1 + ox, pBox->y1 + oy,
++    XQPointerSetConfine(QuartzConfinedToWindow || !whole,
++                        pBox->x1 + ox, pBox->y1 + oy,
 +                        pBox->x2 + ox, pBox->y2 + oy);
 +}
 +
++static void
++QuartzConstrainCursor(DeviceIntPtr pDev, ScreenPtr pScreen, BoxPtr pBox)
++{
++    QuartzSavedConstrainCursor(pDev, pScreen, pBox);
++    QuartzConfineBox = *pBox;
++    QuartzReportConfine(pScreen);
++}
++
++/* After ConstrainCursor, with the window the sprite is confined to: the
++ * root window when nothing confines it. */
++static void
++QuartzCursorConfinedTo(DeviceIntPtr pDev, ScreenPtr pScreen, WindowPtr pWin)
++{
++    if (QuartzSavedCursorConfinedTo)
++        QuartzSavedCursorConfinedTo(pDev, pScreen, pWin);
++    QuartzConfinedToWindow = pWin != NULL && pWin != pScreen->root;
++    QuartzReportConfine(pScreen);
++}
+ 
  static DevPrivateKeyRec darwinCursorScreenKeyRec;
  #define darwinCursorScreenKey (&darwinCursorScreenKeyRec)
- 
-@@ -224,6 +273,8 @@
+@@ -223,6 +301,8 @@
+                 int y)
  {
      QuartzCursorScreenPtr ScreenPriv = CURSOR_PRIV(pScreen);
- 
-+    XQPointerSetCursorHidden(QuartzCursorIsInvisible(pCursor));
 +
++    XQPointerSetCursorHidden(QuartzCursorIsInvisible(pCursor));
+ 
      if (!XQuartzServerVisible)
          return;
- 
-@@ -293,6 +344,7 @@
+@@ -293,6 +373,7 @@
          sy = pScreen->y + darwinMainScreenY;
  
          CGWarpMouseCursorPosition(CGPointMake(sx + x, sy + y));
@@ -245,12 +299,14 @@
      }
  
      miPointerWarpCursor(pDev, pScreen, x, y);
-@@ -370,6 +422,9 @@
+@@ -370,6 +451,11 @@
      PointPriv->spriteFuncs->SetCursor = QuartzSetCursor;
      PointPriv->spriteFuncs->MoveCursor = QuartzMoveCursor;
  
 +    QuartzSavedConstrainCursor = pScreen->ConstrainCursor;
 +    pScreen->ConstrainCursor = QuartzConstrainCursor;
++    QuartzSavedCursorConfinedTo = pScreen->CursorConfinedTo;
++    pScreen->CursorConfinedTo = QuartzCursorConfinedTo;
 +
      ScreenPriv->cursorVisible = TRUE;
      return TRUE;

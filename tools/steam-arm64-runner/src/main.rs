@@ -332,13 +332,16 @@ fn guests_on_root(path: &Path, base: &Path) -> Vec<i32> {
         return Vec::new();
     };
     let name = guest_name();
-    process_rows(&["-Ao", "pid=,comm=,command="])
+    // argv[0], not comm: macOS's ps cuts comm to 16 characters for some
+    // processes, and a guest started from a long path went unseen.
+    process_rows(&["-Ao", "pid=,command="])
         .into_iter()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             let pid: i32 = fields.next()?.parse().ok()?;
-            let command = fields.next()?;
-            let args = fields.collect::<Vec<_>>().join(" ");
+            let rest = fields.collect::<Vec<_>>();
+            let command = *rest.first()?;
+            let args = rest.join(" ");
             let basename = command.rsplit('/').next().unwrap_or(command);
             if basename != name || is_runtime_audio_service(&args) {
                 return None;
