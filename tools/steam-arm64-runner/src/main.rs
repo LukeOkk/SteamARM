@@ -753,6 +753,113 @@ fn persist_fex_host_page_size(arm_root: &Path) -> Result<(), String> {
     })
 }
 
+// The Steam Frame image this root comes from is an out-of-box image: its
+// /etc/steamos-oobe-image tells the client (steamservice.so) that SteamOS's
+// first-run setup has not happened, and until both of its stages are marked
+// done the client blocks every feature but a few -- Friends among them: the
+// menu greyed out, no friend could be added (GetFeatureBlockReason(friends)
+// = 5, "OOBE mode"; IsDeckFactoryImage true, oobe_stage_2_completed false;
+// 2026-12-09). That setup runs in the Frame's own interface, never here.
+// The marker is moved aside (.lxrt-off, as the image's other files SteamARM
+// replaces) and the client's two "completed" keys are written in its
+// registry, where it keeps them itself (CompletedOOBEStage1, CompletedOOBE).
+fn finish_steamos_setup(arm_root: &Path) -> Result<(), String> {
+    let marker = arm_root.join("etc/steamos-oobe-image");
+    if marker.exists() {
+        let aside = arm_root.join("etc/steamos-oobe-image.lxrt-off");
+        fs::rename(&marker, &aside)
+            .map_err(|error| format!("cannot move {} aside: {error}", marker.display()))?;
+        println!("SteamOS first-run marker moved to {}", aside.display());
+    }
+    let registry = arm_root
+        .join(DEFAULT_HOME.trim_start_matches('/'))
+        .join(".steam/registry.vdf");
+    let Ok(contents) = fs::read_to_string(&registry) else {
+        return Ok(()); // no registry before the first start: the client makes it
+    };
+    if let Some(updated) = mark_steamos_setup_done(&contents) {
+        let temporary = registry.with_extension("vdf.steamarm-tmp");
+        fs::write(&temporary, updated)
+            .and_then(|()| fs::rename(&temporary, &registry))
+            .map_err(|error| format!("cannot update {}: {error}", registry.display()))?;
+    }
+    Ok(())
+}
+
+const STEAMOS_SETUP_KEYS: [&str; 2] = ["CompletedOOBEStage1", "CompletedOOBE"];
+
+// registry.vdf with both keys set to "1" in HKCU/Software/Valve/Steam, or
+// None when they already are (or the block is not there).
+fn mark_steamos_setup_done(contents: &str) -> Option<String> {
+    let lines: Vec<&str> = contents.split_inclusive('\n').collect();
+    let path = ["HKCU", "Software", "Valve", "Steam"];
+    let mut depth_path: Vec<String> = Vec::new();
+    let mut pending: Option<String> = None;
+    let mut open_at = None;
+    let mut close_at = None;
+    for (index, line) in lines.iter().enumerate() {
+        let text = line.trim();
+        if text == "{" {
+            depth_path.push(pending.take().unwrap_or_default());
+            if open_at.is_none() && depth_path.len() == 5 && depth_path[1..] == path {
+                open_at = Some(index);
+            }
+        } else if text == "}" {
+            if open_at.is_some() && close_at.is_none() && depth_path.len() == 5 {
+                close_at = Some(index);
+            }
+            depth_path.pop();
+        } else if text.starts_with('"') && text.matches('"').count() == 2 {
+            pending = Some(text.trim_matches('"').to_owned());
+        } else {
+            pending = None;
+        }
+    }
+    let (open, close) = (open_at?, close_at?);
+    let indent: String = lines[open]
+        .chars()
+        .take_while(|c| *c == '\t')
+        .chain(std::iter::once('\t'))
+        .collect();
+    let mut out: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+    // Lines directly in the Steam block, not in a block inside it.
+    let mut level = 0usize;
+    let direct: Vec<usize> = (open + 1..close)
+        .filter(|&i| match lines[i].trim() {
+            "{" => {
+                level += 1;
+                false
+            }
+            "}" => {
+                level = level.saturating_sub(1);
+                false
+            }
+            _ => level == 0,
+        })
+        .collect();
+    let mut changed = false;
+    for key in STEAMOS_SETUP_KEYS {
+        let quoted = format!("\"{key}\"");
+        let found = direct.iter().copied().find(|&i| {
+            let text = out[i].trim_start();
+            text.starts_with(&quoted) && text[quoted.len()..].starts_with(|c: char| c == '\t' || c == ' ')
+        });
+        let wanted = format!("{indent}{quoted}\t\t\"1\"\n");
+        match found {
+            Some(i) if out[i] == wanted => {}
+            Some(i) => {
+                out[i] = wanted;
+                changed = true;
+            }
+            None => {
+                out[close] = format!("{wanted}{}", out[close]);
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| out.concat())
+}
+
 fn spawn_steam(
     lxrun: &OsStr,
     link: &OsStr,
@@ -881,6 +988,7 @@ fn run() -> Result<i32, (i32, String)> {
 
     let guest_values = guest_environment(&absolute_from(&arm_root, &project_root));
     persist_fex_host_page_size(&arm_root).map_err(|error| (1, error))?;
+    finish_steamos_setup(&arm_root).map_err(|error| (1, error))?;
     let run_id = format!("steam-arm64.{}.{}", std::process::id(), now_seconds());
     install_signal_handlers();
     let lxrun_text = lxrun.to_string_lossy().into_owned();
@@ -945,5 +1053,30 @@ fn main() {
             eprintln!("{message}");
             std::process::exit(code);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mark_steamos_setup_done;
+
+    const REGISTRY: &str = "\"Registry\"\n{\n\t\"HKLM\"\n\t{\n\t\t\"Software\"\n\t\t{\n\t\t\t\"Valve\"\n\t\t\t{\n\t\t\t\t\"Steam\"\n\t\t\t\t{\n\t\t\t\t\t\"SteamPID\"\t\t\"0\"\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\t\"HKCU\"\n\t{\n\t\t\"Software\"\n\t\t{\n\t\t\t\"Valve\"\n\t\t\t{\n\t\t\t\t\"Steam\"\n\t\t\t\t{\n\t\t\t\t\t\"language\"\t\t\"english\"\n\t\t\t\t\t\"CompletedOOBEStage1\"\t\t\"1\"\n\t\t\t\t\t\"Apps\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"CompletedOOBE\"\t\t\"0\"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\t\"Steamsteamglobal\"\n\t\t\t\t{\n\t\t\t\t\t\"language\"\t\t\"english\"\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n";
+
+    #[test]
+    fn adds_the_missing_key_to_hkcu_steam_only() {
+        let out = mark_steamos_setup_done(REGISTRY).expect("changed");
+        assert!(out.contains("\t\t\t\t\t\"CompletedOOBE\"\t\t\"1\"\n\t\t\t\t}\n\t\t\t\t\"Steamsteamglobal\""));
+        assert!(out.contains("\t\t\t\t\t\t\"CompletedOOBE\"\t\t\"0\"\n"), "nested block untouched");
+        assert_eq!(out.matches("\"CompletedOOBEStage1\"").count(), 1);
+        assert!(!out.split("\"HKCU\"").next().unwrap().contains("Completed"), "HKLM untouched");
+        assert_eq!(mark_steamos_setup_done(&out), None, "second pass changes nothing");
+    }
+
+    #[test]
+    fn sets_a_zero_to_one_and_leaves_other_files_alone() {
+        let zero = REGISTRY.replace("\"CompletedOOBEStage1\"\t\t\"1\"", "\"CompletedOOBEStage1\"\t\t\"0\"");
+        let out = mark_steamos_setup_done(&zero).expect("changed");
+        assert!(out.contains("\t\t\t\t\t\"CompletedOOBEStage1\"\t\t\"1\"\n"));
+        assert_eq!(mark_steamos_setup_done("\"Registry\"\n{\n}\n"), None);
     }
 }

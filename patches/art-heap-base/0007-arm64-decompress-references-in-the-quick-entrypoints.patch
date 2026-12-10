@@ -1,5 +1,5 @@
 From 55e6d069480f9677059114919daac990e3901470 Mon Sep 17 00:00:00 2001
-From: LukeOkk <85941941+LukeOkk@users.noreply.github.com>
+From: SteamARM Project <steamarm@users.noreply.github.com>
 Date: Wed, 30 Sep 2026 02:15:13 -0300
 Subject: [PATCH 7/9] arm64: decompress references in the quick entrypoints
  (SteamARM, HYPOTHESIS)
@@ -40,8 +40,6 @@ Card marking (lsr x0, x0, #CARD_TABLE_CARD_SHIFT) already uses the full
 address; allocation fast paths store the class with a 32-bit store (the
 compression) and return full pointers.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01L6ANQQienC2qRCeZBzUfuS
 ---
  runtime/arch/arm64/asm_support_arm64.S       | 23 +++++
  runtime/arch/arm64/quick_entrypoints_arm64.S | 88 +++++++++++++++++++-

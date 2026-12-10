@@ -11,10 +11,17 @@ for the cursor while it is clipped: they stood still at the centre, so
 Windows games under Proton (Schedule I, Unity) could not turn the camera.
 
 A second slave pointer, "xquartz relative pointer", with relative X/Y axes
-(0, 1, labelled Rel X / Rel Y) and its own scroll axes (2, 3), carries the
+(0, 1, labelled Rel X / Rel Y) and its own scroll axes (4, 5), carries the
 motion, buttons and scroll while the pointer is held; the slave switch tells
 clients (XI_DeviceChanged, XISlaveSwitch) that the axes changed, which Wine
 and SDL 3 both follow. Free pointer: the virtual pointer, as before.
+
+Axes 2 and 3 of the relative pointer repeat the motion, labelled Rel X /
+Rel Y as on the virtual pointer, and both pointers scroll on axes 4 and 5:
+SDL 3 (Counter-Strike 2) reads the master pointer's classes and kept reading
+axes 2 and 3 after the switch to this device, whose events carried only 0
+and 1, so mouse-look did nothing once the pointer was held.
+
 --- a/hw/xquartz/darwin.h
 +++ b/hw/xquartz/darwin.h
 @@ -60,6 +60,7 @@
@@ -35,10 +42,18 @@ and SDL 3 both follow. Free pointer: the virtual pointer, as before.
  DeviceIntPtr darwinTabletCursor = NULL;
  DeviceIntPtr darwinTabletEraser = NULL;
  
-@@ -362,7 +363,69 @@
- #undef NAXES
- }
- 
+@@ -354,7 +355,76 @@
+     case DEVICE_OFF:
+         pPointer->public.on = FALSE;
+         RemoveNotifyFd(darwinEventReadFD);
++        return Success;
++    }
++
++    return Success;
++#undef NBUTTONS
++#undef NAXES
++}
++
 +/*
 + * SteamARM: DarwinRelMouseProc, the relative pointer. While a game holds
 + * the pointer (confined, cursor hidden: X11Application.m keeps the macOS
@@ -47,13 +62,18 @@ and SDL 3 both follow. Free pointer: the virtual pointer, as before.
 + * relative. Wine reads only axes 0 and 1 of the pointer, for raw input
 + * (WM_INPUT) and for the cursor while it is clipped; on darwinPointer those
 + * are absolute and stood still at the centre, so mouse-look did nothing in
-+ * Windows games. SDL 3 finds Rel X / Rel Y on either device.
++ * Windows games. Axes 2 and 3 carry the same motion, labelled Rel X / Rel Y
++ * like darwinPointer's 2 and 3, and the scroll axes are 4 and 5 on both:
++ * SDL 3 reads the master pointer's classes once (it keeps the last axis
++ * labelled Rel X / Rel Y) and did not follow the switch of slave, so it went
++ * on reading axes 2 and 3 of events that only had 0 and 1, and mouse-look
++ * did nothing in Counter-Strike 2.
 + */
- static int
++static int
 +DarwinRelMouseProc(DeviceIntPtr pPointer, int what)
 +{
 +#define NBUTTONS 3
-+#define NAXES    4
++#define NAXES    6
 +    CARD8 map[NBUTTONS + 1] = { 0, 1, 2, 3 };
 +    Atom btn_labels[NBUTTONS] = { 0 };
 +    Atom axes_labels[NAXES] = { 0 };
@@ -69,8 +89,10 @@ and SDL 3 both follow. Free pointer: the virtual pointer, as before.
 +
 +        axes_labels[0] = XIGetKnownProperty(AXIS_LABEL_PROP_REL_X);
 +        axes_labels[1] = XIGetKnownProperty(AXIS_LABEL_PROP_REL_Y);
-+        axes_labels[2] = XIGetKnownProperty(AXIS_LABEL_PROP_REL_WHEEL);
-+        axes_labels[3] = XIGetKnownProperty(AXIS_LABEL_PROP_REL_HWHEEL);
++        axes_labels[2] = XIGetKnownProperty(AXIS_LABEL_PROP_REL_X);
++        axes_labels[3] = XIGetKnownProperty(AXIS_LABEL_PROP_REL_Y);
++        axes_labels[4] = XIGetKnownProperty(AXIS_LABEL_PROP_REL_WHEEL);
++        axes_labels[5] = XIGetKnownProperty(AXIS_LABEL_PROP_REL_HWHEEL);
 +
 +        InitPointerDeviceStruct((DevicePtr)pPointer, map, NBUTTONS,
 +                                btn_labels,
@@ -82,40 +104,32 @@ and SDL 3 both follow. Free pointer: the virtual pointer, as before.
 +                                   NO_AXIS_LIMITS, NO_AXIS_LIMITS,
 +                                   1, 0, 1, Relative);
 +
-+        SetScrollValuator(pPointer, 2, SCROLL_TYPE_VERTICAL, -1.0, SCROLL_FLAG_PREFERRED);
-+        SetScrollValuator(pPointer, 3, SCROLL_TYPE_HORIZONTAL, -1.0, SCROLL_FLAG_NONE);
++        SetScrollValuator(pPointer, 4, SCROLL_TYPE_VERTICAL, -1.0, SCROLL_FLAG_PREFERRED);
++        SetScrollValuator(pPointer, 5, SCROLL_TYPE_HORIZONTAL, -1.0, SCROLL_FLAG_NONE);
 +        break;
 +
 +    case DEVICE_ON:
 +        pPointer->public.on = TRUE;
-+        return Success;
+         return Success;
 +
 +    case DEVICE_CLOSE:
 +    case DEVICE_OFF:
 +        pPointer->public.on = FALSE;
 +        return Success;
-+    }
-+
-+    return Success;
-+#undef NBUTTONS
-+#undef NAXES
-+}
-+
-+static int
- DarwinTabletProc(DeviceIntPtr pPointer, int what)
- {
- #define NBUTTONS 3
-@@ -548,6 +611,10 @@
+     }
+ 
+     return Success;
+@@ -547,6 +617,10 @@
+     darwinTabletEraser = AddInputDevice(serverClient, DarwinTabletProc, TRUE);
      assert(darwinTabletEraser);
      darwinTabletEraser->name = strdup("eraser");
- 
++
 +    darwinRelPointer = AddInputDevice(serverClient, DarwinRelMouseProc, TRUE);
 +    assert(darwinRelPointer);
 +    darwinRelPointer->name = strdup("xquartz relative pointer");
-+
+ 
      DarwinEQInit();
  
-     QuartzInitInput(argc, argv);
 --- a/hw/xquartz/darwinEvents.c
 +++ b/hw/xquartz/darwinEvents.c
 @@ -484,6 +484,17 @@
@@ -136,7 +150,7 @@ and SDL 3 both follow. Free pointer: the virtual pointer, as before.
  void
  DarwinSendPointerEvents(DeviceIntPtr pDev, int ev_type, int ev_button,
                          double pointer_x, double pointer_y,
-@@ -538,6 +549,23 @@
+@@ -538,6 +549,27 @@
          }
  
          darwinFakeMouseButtonDown = 0;
@@ -149,6 +163,10 @@ and SDL 3 both follow. Free pointer: the virtual pointer, as before.
 +                return;
 +            valuator_mask_set_double(&valuators, 0, pointer_dx);
 +            valuator_mask_set_double(&valuators, 1, pointer_dy);
++            /* The same motion on Rel X / Rel Y 2 and 3, as darwinPointer
++             * reports it (darwin.c DarwinRelMouseProc says why). */
++            valuator_mask_set_double(&valuators, 2, pointer_dx);
++            valuator_mask_set_double(&valuators, 3, pointer_dy);
 +        }
 +        input_lock();
 +        {
@@ -160,13 +178,13 @@ and SDL 3 both follow. Free pointer: the virtual pointer, as before.
      }
  
      /* Fix offset between darwin and X screens */
-@@ -586,13 +614,17 @@
+@@ -586,13 +618,17 @@
          return;
      }
  
-+    /* SteamARM: the relative pointer's scroll axes are 2 and 3. */
++    /* SteamARM: both pointers scroll on axes 4 and 5. */
 +    DeviceIntPtr dev = DarwinPointerRelative() ? darwinRelPointer : darwinPointer;
-+    int axis = dev == darwinRelPointer ? 2 : 4;
++    int axis = 4;
 +
      valuator_mask_zero(&valuators);
 -    valuator_mask_set_double(&valuators, 4, scroll_y);
@@ -183,9 +201,18 @@ and SDL 3 both follow. Free pointer: the virtual pointer, as before.
      } input_unlock();
 --- a/hw/xquartz/X11Application.m
 +++ b/hw/xquartz/X11Application.m
-@@ -1470,6 +1470,14 @@
-             ErrorF("pointer: released (confined %d, hidden %d, active %d)\n",
-                    xq_ptr_confined, xq_ptr_hidden, (int)NSApp.active);
+@@ -228,6 +228,8 @@
+ 
+         DarwinInputReleaseButtonsAndKeys(darwinKeyboard);
+         DarwinInputReleaseButtonsAndKeys(darwinPointer);
++        /* SteamARM: buttons pressed while the pointer was held. */
++        DarwinInputReleaseButtonsAndKeys(darwinRelPointer);
+         DarwinInputReleaseButtonsAndKeys(darwinTabletCursor);
+         DarwinInputReleaseButtonsAndKeys(darwinTabletStylus);
+         DarwinInputReleaseButtonsAndKeys(darwinTabletEraser);
+@@ -1465,6 +1467,14 @@
+                    "Mission Control %d)\n", xq_ptr_confined, xq_ptr_hidden, xq_ptr_fullscreen,
+                    (int)NSApp.active, xq_ptr_suspended);
      }
 +}
 +
@@ -198,3 +225,18 @@ and SDL 3 both follow. Free pointer: the virtual pointer, as before.
  }
  
  /* X server thread. */
+@@ -1553,8 +1563,14 @@
+         return;
+     xq_ptr_suspended = open;
+     if (open) {
++        /* Shift or Control held (walk, crouch) too, as on deactivation:
++         * otherwise the modifier state kept them and the next change of
++         * modifiers sent nothing for them. */
++        if (darwin_all_modifier_flags)
++            DarwinUpdateModKeys(0);
+         DarwinInputReleaseButtonsAndKeys(darwinKeyboard);
+         DarwinInputReleaseButtonsAndKeys(darwinPointer);
++        DarwinInputReleaseButtonsAndKeys(darwinRelPointer);
+     }
+     if (xq_ptr_debug())
+         ErrorF("pointer: Mission Control %s\n", open ? "open: keys and buttons released" : "closed");

@@ -1,5 +1,5 @@
 From e74b2ac640dd867f8d67ba95822ec0823fa39b7c Mon Sep 17 00:00:00 2001
-From: LukeOkk <85941941+LukeOkk@users.noreply.github.com>
+From: SteamARM Project <steamarm@users.noreply.github.com>
 Date: Wed, 30 Sep 2026 02:06:56 -0300
 Subject: [PATCH 2/9] runtime: compress references relative to the heap
  reference base (SteamARM, HYPOTHESIS)
@@ -24,8 +24,6 @@ between the two.
 
 With kHeapReferenceBase == 0 the generated code is unchanged.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01L6ANQQienC2qRCeZBzUfuS
 ---
  runtime/class_table-inl.h         |  7 +++++--
  runtime/lock_word-inl.h           |  4 +++-

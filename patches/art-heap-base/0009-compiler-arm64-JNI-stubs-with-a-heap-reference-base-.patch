@@ -1,5 +1,5 @@
 From d26f84d1e8ae469814f624863d2120c335d881b5 Mon Sep 17 00:00:00 2001
-From: LukeOkk <85941941+LukeOkk@users.noreply.github.com>
+From: SteamARM Project <steamarm@users.noreply.github.com>
 Date: Wed, 30 Sep 2026 05:04:10 -0300
 Subject: [PATCH 9/9] compiler: arm64 JNI stubs with a heap reference base
  (SteamARM, HYPOTHESIS)
@@ -22,8 +22,6 @@ The native side of JNI is unchanged: jobject, jclass and the arrays and
 strings returned by Get*Critical are opaque or point into objects, which
 now lie above 4 GiB like any heap memory.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01L6ANQQienC2qRCeZBzUfuS
 ---
  .../utils/arm64/jni_macro_assembler_arm64.cc     | 16 ++++++++++++++--
  1 file changed, 14 insertions(+), 2 deletions(-)

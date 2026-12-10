@@ -5,8 +5,11 @@
 //         update_relative_valuators / map_raw_event_coords); relative axes
 //         are summed, absolute ones only give a position;
 //   sdl:  Rel X / Rel Y by label first, then Abs X / Abs Y, then the first two
-//         axes (SDL 3 SDL_x11xinput2.c xinput2_update_device_info).
-// Prints both sums and the modes the last motion was read with.
+//         axes (SDL 3 SDL_x11xinput2.c xinput2_update_device_info);
+//   sdl without switches: the same, from the master's axes at the start only
+//         (the SDL 3 in Counter-Strike 2 did not follow the slave switch:
+//         mouse-look did nothing while the pointer was held).
+// Prints the sums and the modes the last motion was read with.
 #include <X11/Xlib.h>
 #include <X11/extensions/XInput2.h>
 #include <stdio.h>
@@ -48,9 +51,10 @@ int main(int argc, char **argv)
 
     int master = -1, ndev;
     XIDeviceInfo *info = XIQueryDevice(d, XIAllMasterDevices, &ndev);
-    struct axes wine = {{-1, -1}, {0, 0}}, sdl = {{-1, -1}, {0, 0}};
+    struct axes wine = {{-1, -1}, {0, 0}}, sdl = {{-1, -1}, {0, 0}}, wine0, sdl0;
     for (int i = 0; i < ndev; i++)
         if (info[i].use == XIMasterPointer) { master = info[i].deviceid; pick(info[i].classes, info[i].num_classes, &wine, &sdl); break; }
+    wine0 = wine; sdl0 = sdl; (void)wine0;
     XIFreeDeviceInfo(info);
 
     XIEventMask m; unsigned char bits[XIMaskLen(XI_LASTEVENT)] = {0};
@@ -59,7 +63,7 @@ int main(int argc, char **argv)
     XISelectEvents(d, DefaultRootWindow(d), &m, 1); XFlush(d);
 
     struct timespec t0, t; clock_gettime(CLOCK_MONOTONIC, &t0);
-    long n = 0, switches = 0; double wx = 0, wy = 0, sx = 0, sy = 0;
+    long n = 0, switches = 0; double wx = 0, wy = 0, sx = 0, sy = 0, s0x = 0, s0y = 0;
     int last_wine_rel = -1, last_sdl_rel = -1;
     for (;;) {
         clock_gettime(CLOCK_MONOTONIC, &t);
@@ -78,6 +82,8 @@ int main(int argc, char **argv)
                     if (i == wine.num[1] && wine.rel[1]) wy += v;
                     if (i == sdl.num[0] && sdl.rel[0]) sx += v;
                     if (i == sdl.num[1] && sdl.rel[1]) sy += v;
+                    if (i == sdl0.num[0] && sdl0.rel[0]) s0x += v;
+                    if (i == sdl0.num[1] && sdl0.rel[1]) s0y += v;
                 }
                 last_wine_rel = wine.rel[0] && wine.rel[1];
                 last_sdl_rel = sdl.rel[0] && sdl.rel[1];
@@ -87,8 +93,9 @@ int main(int argc, char **argv)
         }
         struct timespec nap = {0, 2000000}; nanosleep(&nap, 0);
     }
-    printf("raw motion events %ld, slave switches %ld; wine %s X sum %.1f Y sum %.1f; sdl %s X sum %.1f Y sum %.1f\n",
+    printf("raw motion events %ld, slave switches %ld; wine %s X sum %.1f Y sum %.1f; sdl %s X sum %.1f Y sum %.1f; "
+           "sdl without switches X sum %.1f Y sum %.1f\n",
            n, switches, last_wine_rel == 1 ? "relative" : last_wine_rel == 0 ? "absolute" : "none", wx, wy,
-           last_sdl_rel == 1 ? "relative" : last_sdl_rel == 0 ? "absolute" : "none", sx, sy);
+           last_sdl_rel == 1 ? "relative" : last_sdl_rel == 0 ? "absolute" : "none", sx, sy, s0x, s0y);
     return 0;
 }

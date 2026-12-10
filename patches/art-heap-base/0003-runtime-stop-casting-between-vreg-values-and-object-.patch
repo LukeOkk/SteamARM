@@ -1,5 +1,5 @@
 From 6d1ea4cbe2e09187e37e83f16eb7237b0c9ede89 Mon Sep 17 00:00:00 2001
-From: LukeOkk <85941941+LukeOkk@users.noreply.github.com>
+From: SteamARM Project <steamarm@users.noreply.github.com>
 Date: Wed, 30 Sep 2026 02:07:50 -0300
 Subject: [PATCH 3/9] runtime: stop casting between vreg values and object
  pointers (SteamARM, HYPOTHESIS)
@@ -29,8 +29,6 @@ App images are not loaded while the base is non-zero: their relocation
 range bounds and is not ported. The app keeps running from its
 oat/vdex/dex files.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01L6ANQQienC2qRCeZBzUfuS
 ---
  dex2oat/dex2oat.cc                        |  2 +-
  runtime/gc/heap.h                         |  4 +++-

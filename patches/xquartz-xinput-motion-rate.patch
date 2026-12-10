@@ -1,0 +1,273 @@
+SteamARM: coalesce pointer motion to XQUARTZ_MOTION_HZ (1000 by default), and
+read the mouse raw through GameController while the pointer is held.
+
+An 8 kHz mouse gave the X server one motion event per report, each also an
+XInput 2 raw event that a game under FEX decodes on its main thread. Motion
+now goes out at most once a millisecond with the deltas in between summed;
+any other event sends the pending motion first.
+
+macOS itself gives an application at most 120 mouse-moved events a second,
+with the system's acceleration in their deltas. While the pointer is held
+(mouse-look), GCMouse's reports (every one, unaccelerated) replace them;
+XQUARTZ_RAW_MOUSE=0 keeps the events' deltas.
+
+--- a/hw/xquartz/X11Application.m
++++ b/hw/xquartz/X11Application.m
+@@ -46,6 +46,7 @@
+ #include "exglobals.h"
+ 
+ #include <mach/mach.h>
++#import <GameController/GameController.h>
+ #include <unistd.h>
+ 
+ #include <pthread.h>
+@@ -890,7 +891,196 @@
+ 
+ extern void
+ wait_for_mieq_init(void);
++
++/* SteamARM: mice that report at 8 kHz. macOS hands every report over as its
++ * own NSEvent when the main thread keeps up, and each became an X motion
++ * event plus an XInput 2 raw event that the game (Counter-Strike 2, x86 code
++ * under FEX) decodes one by one on its main thread: up to 16 000 events a
++ * second taken from its frame. Motion is sent to X at most XQUARTZ_MOTION_HZ
++ * times a second (1000 by default: one every millisecond, far below a frame),
++ * the deltas of the reports in between added up -- nothing of the motion is
++ * lost, only the number of events. A button, a key or any other event sends
++ * the pending motion first, so that the order stays. XQUARTZ_MOTION_HZ=0
++ * sends every report as before. With XQUARTZ_PTR_DEBUG=1 the rates in and
++ * out are logged every five seconds. */
++static BOOL xq_ptr_debug(void);
++static BOOL xq_raw_on;
++static BOOL xq_mo_pending, xq_mo_armed;
++static double xq_mo_x, xq_mo_y, xq_mo_dx, xq_mo_dy;
++static uint64_t xq_mo_last, xq_mo_stat_t0;
++static unsigned long xq_mo_in, xq_mo_out;
++
++static uint64_t
++xq_mo_now(void)
++{
++    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++}
++
++static uint64_t
++xq_mo_interval(void)
++{
++    static int64_t ns = -1;
++    if (ns < 0) {
++        const char *e = getenv("XQUARTZ_MOTION_HZ");
++        long hz = e && *e ? atol(e) : 1000;
++        ns = hz > 0 ? 1000000000 / hz : 0;
++    }
++    return (uint64_t)ns;
++}
++
++static void
++xq_mo_stats(uint64_t now)
++{
++    if (!xq_ptr_debug())
++        return;
++    if (!xq_mo_stat_t0)
++        xq_mo_stat_t0 = now;
++    if (now - xq_mo_stat_t0 >= 5000000000ull) {
++        if (xq_mo_in)
++            ErrorF("pointer: motion %lu/s from macOS%s, %lu/s to X\n",
++                   xq_mo_in / 5, xq_raw_on ? " (raw)" : "", xq_mo_out / 5);
++        xq_mo_in = xq_mo_out = 0;
++        xq_mo_stat_t0 = now;
++    }
++}
+ 
++static void
++xq_motion_flush(void)
++{
++    if (!xq_mo_pending)
++        return;
++    xq_mo_pending = NO;
++    xq_mo_last = xq_mo_now();
++    xq_mo_out++;
++    DarwinSendPointerEvents(darwinPointer, MotionNotify, 0, xq_mo_x, xq_mo_y,
++                            xq_mo_dx, xq_mo_dy);
++    xq_mo_dx = xq_mo_dy = 0;
++}
++
++static void
++xq_motion_queue(double x, double y, double dx, double dy)
++{
++    uint64_t now = xq_mo_now(), interval = xq_mo_interval();
++
++    xq_mo_in++;
++    xq_mo_stats(now);
++    xq_mo_x = x;
++    xq_mo_y = y;
++    xq_mo_dx += dx;
++    xq_mo_dy += dy;
++    xq_mo_pending = YES;
++    if (!interval || now - xq_mo_last >= interval) {
++        xq_motion_flush();
++        return;
++    }
++    if (!xq_mo_armed) {
++        xq_mo_armed = YES;
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(xq_mo_last + interval - now)),
++                       dispatch_get_main_queue(), ^{
++                           xq_mo_armed = NO;
++                           xq_motion_flush();
++                       });
++    }
++}
++
++/* SteamARM: raw mouse while the pointer is held (mouse-look). macOS gives an
++ * application at most 120 mouse-moved events a second whatever the mouse
++ * reports (MEASURED 2026-12-09: 8000 injected moves a second, 120 delivered,
++ * with AppKit's own coalescing on or off), and their deltas carry the
++ * system's pointer acceleration. GameController's GCMouse reads the mouse
++ * itself: every report, unaccelerated, as games want for aiming. While the
++ * pointer is held its deltas replace those of the mouse-moved events, through
++ * the coalescing above (XQUARTZ_MOTION_HZ); buttons and the wheel still come
++ * from the events. A mouse GCMouse does not see (a trackpad) keeps the event
++ * path: the events' motion is used whenever no raw report came for 100 ms.
++ * GCMouse's y grows upwards; the sign is checked once against the events'
++ * deltas and logged with the ratio raw/events (XQUARTZ_PTR_DEBUG=1).
++ * XQUARTZ_RAW_MOUSE=0 keeps the events' (accelerated) deltas. */
++static BOOL xq_raw_cal_done;
++static uint64_t xq_raw_last;
++static double xq_raw_ysign = -1;
++static double xq_raw_cal_ns_x, xq_raw_cal_ns_y, xq_raw_cal_gc_x, xq_raw_cal_gc_y;
++static id xq_raw_observer;
++
++static BOOL
++xq_raw_enabled(void)
++{
++    static int on = -1;
++    if (on < 0) {
++        const char *e = getenv("XQUARTZ_RAW_MOUSE");
++        on = !(e && e[0] == '0');
++    }
++    return on;
++}
++
++static void
++xq_raw_attach(GCMouse *m) API_AVAILABLE(macos(11.0))
++{
++    m.handlerQueue = dispatch_get_main_queue();
++    m.mouseInput.mouseMovedHandler = ^(GCMouseInput *in, float dx, float dy) {
++        if (!xq_raw_on)
++            return;
++        xq_raw_last = xq_mo_now();
++        if (!xq_raw_cal_done) {
++            xq_raw_cal_gc_x += dx;
++            xq_raw_cal_gc_y += dy;
++        }
++        xq_motion_queue(xq_mo_x, xq_mo_y, dx, xq_raw_ysign * dy);
++    };
++}
++
++/* Main thread: the pointer was held (on) or let go. */
++static void
++xq_raw_set(BOOL on)
++{
++    if (@available(macOS 11.0, *)) {
++        if (on == xq_raw_on || (on && !xq_raw_enabled()))
++            return;
++        xq_raw_on = on;
++        if (on && !xq_raw_observer)
++            xq_raw_observer = [[NSNotificationCenter.defaultCenter
++                addObserverForName:GCMouseDidConnectNotification object:nil queue:nil
++                        usingBlock:^(NSNotification *n) {
++                            if (xq_raw_on)
++                                xq_raw_attach(n.object);
++                        }] retain];
++        for (GCMouse *m in GCMouse.mice) {
++            if (on)
++                xq_raw_attach(m);
++            else
++                m.mouseInput.mouseMovedHandler = nil;
++        }
++        if (!on)
++            xq_motion_flush();
++        if (xq_ptr_debug())
++            ErrorF("pointer: raw mouse %s (%lu GCMouse)\n", on ? "on" : "off",
++                   (unsigned long)GCMouse.mice.count);
++    }
++}
++
++/* Main thread, for each mouse-moved event while the pointer is held: whether
++ * the raw path has it (the event's motion is then dropped). */
++static BOOL
++xq_raw_owns(NSEvent *e)
++{
++    if (!xq_raw_on || !xq_raw_last || xq_mo_now() - xq_raw_last > 100000000ull)
++        return NO;
++    if (!xq_raw_cal_done) {
++        xq_raw_cal_ns_x += [e deltaX];
++        xq_raw_cal_ns_y += [e deltaY];
++        if (fabs(xq_raw_cal_ns_y) > 200 && fabs(xq_raw_cal_gc_y) > 200) {
++            xq_raw_ysign = xq_raw_cal_ns_y * xq_raw_cal_gc_y > 0 ? 1 : -1;
++            xq_raw_cal_done = YES;
++            if (xq_ptr_debug())
++                ErrorF("pointer: raw mouse y sign %+.0f; raw/events x %.2f y %.2f\n",
++                       xq_raw_ysign,
++                       xq_raw_cal_ns_x ? fabs(xq_raw_cal_gc_x / xq_raw_cal_ns_x) : 0.0,
++                       fabs(xq_raw_cal_gc_y / xq_raw_cal_ns_y));
++        }
++    }
++    return YES;
++}
++
+ - (void) sendX11NSEvent:(NSEvent *)e
+ {
+     NSPoint location = NSZeroPoint;
+@@ -911,6 +1101,11 @@
+         tilt = NSZeroPoint;
+         darwinTabletCurrent = darwinTabletStylus;
+     }
++
++    /* Pending coalesced motion goes out before anything else. */
++    if ([e type] != NSMouseMoved && [e type] != NSLeftMouseDragged &&
++        [e type] != NSRightMouseDragged && [e type] != NSOtherMouseDragged)
++        xq_motion_flush();
+ 
+     isMouseOrTabletEvent = [e type] == NSLeftMouseDown ||
+                            [e type] == NSOtherMouseDown ||
+@@ -1192,7 +1387,13 @@
+             bgMouseLocationUpdated = FALSE;
+         }
+ 
+-        if (pDev == darwinPointer) {
++        if (pDev == darwinPointer && ev_type == MotionNotify) {
++            if (xq_raw_owns(e)) {
++                xq_mo_x = location.x;
++                xq_mo_y = location.y;
++            } else
++                xq_motion_queue(location.x, location.y, [e deltaX], [e deltaY]);
++        } else if (pDev == darwinPointer) {
+             DarwinSendPointerEvents(pDev, ev_type, ev_button,
+                                     location.x, location.y,
+                                     [e deltaX], [e deltaY]);
+@@ -1478,6 +1679,7 @@
+         CGWarpMouseCursorPosition(centre);
+         CGAssociateMouseAndMouseCursorPosition(false);
+         xq_ptr_locked = YES;
++        xq_raw_set(YES);
+         if (xq_ptr_debug())
+             ErrorF("pointer: locked at %.0f,%.0f (box %d,%d-%d,%d, %s)\n", centre.x, centre.y,
+                    box[0], box[1], box[2], box[3],
+@@ -1486,6 +1688,7 @@
+     else if (!lock && xq_ptr_locked) {
+         CGAssociateMouseAndMouseCursorPosition(true);
+         xq_ptr_locked = NO;
++        xq_raw_set(NO);
+         if (xq_ptr_debug())
+             ErrorF("pointer: released (confined %d, hidden %d, fullscreen %d, active %d, "
+                    "Mission Control %d)\n", xq_ptr_confined, xq_ptr_hidden, xq_ptr_fullscreen,
+--- a/hw/xquartz/mach-startup/meson.build
++++ b/hw/xquartz/mach-startup/meson.build
+@@ -33,6 +33,7 @@
+      dependency('CoreAudio', method: 'extraframework'),
+      dependency('IOKit', method: 'extraframework'),
+      dependency('QuartzCore', method: 'extraframework'),
++     dependency('GameController', method: 'extraframework'),
+ ]
+ 
+ if build_glx

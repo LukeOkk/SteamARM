@@ -1,5 +1,5 @@
 From 95fec98b62ad0ad84fa26069ed4284b1cdf7c402 Mon Sep 17 00:00:00 2001
-From: LukeOkk <85941941+LukeOkk@users.noreply.github.com>
+From: SteamARM Project <steamarm@users.noreply.github.com>
 Date: Wed, 30 Sep 2026 02:10:51 -0300
 Subject: [PATCH 5/9] runtime, dex2oat: boot images and oat files in the heap
  reference window (SteamARM, HYPOTHESIS)
@@ -31,8 +31,6 @@ bridge (ClassLinker::InitFromBootImage); native methods keep their compiled
 JNI stubs, which only store the low halves of references into the handle
 scope and so work with any base (see the SteamARM study).
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01L6ANQQienC2qRCeZBzUfuS
 ---
  dex2oat/dex2oat.cc              |  7 ++++
  runtime/gc/space/image_space.cc | 61 ++++++++++++++++++++++++---------

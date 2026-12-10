@@ -1,0 +1,48 @@
+KosmicKrisp: a drawable is presented when the GPU has drawn it (KK_PRESENT=2 by default)
+
+The present was handed to the drawable right after the commit and
+signalDrawable, and on macOS 27.2 the display showed nearly every drawable
+before the GPU had drawn it: KK_PRESENT_LOG over a Counter-Strike 2 match,
+6287 of 6549 presents on the display before their GPU work ended, a median
+of 15 ms early (October, macOS 26: -0.7..+1.9 ms around it). The screen
+showed each drawable's previous picture -- a frame behind -- and when a
+drawable the layer had not handed out for a while came back (the shim's
+low-latency present keeps two drawables busy and the third idle for
+seconds), a picture 1.2 to 7.6 s old: the flicker a player saw, found in a
+recording of the screen (3 such frames in 30 s; none with LXRT_VK_LOW_LATENCY=0
+or with this).
+
+KK_PRESENT=2 (patch 06's mode, now the default): the drawable is presented
+from the commit's completion handler. Measured: 0 of 5753 presents shown
+before the GPU was done, on the display 8.7-19 ms after it (median 13.2),
+no stale frames in 30 s of turning, 56.9 frames a second against 54.3.
+KK_PRESENT=0 restores the old order.
+
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -89,14 +89,22 @@
+             if (cmd_buffer->drawable) {
+                /* KK_PRESENT: 1 = the queue waits until the display has let
+                 * go of the drawable before the commit that draws into it;
+-                * 2 = the drawable is presented when the GPU has finished
+-                * that commit, not when it was handed over; 3 = both.
++                * 2 (the default) = the drawable is presented when the GPU
++                * has finished that commit, not when it was handed over;
++                * 3 = both; 0 = handed over at once, after signalDrawable.
++                * With 0 the display showed nearly every drawable before the
++                * GPU had drawn it (6287 of 6549 presents, a median of
++                * 15 ms early; KK_PRESENT_LOG, Counter-Strike 2 on macOS
++                * 27.2, 2026-12-09): what was on the screen was the
++                * drawable's previous picture -- a frame behind, and when a
++                * drawable the layer had not handed out for a while came
++                * back, a picture seconds old (flicker).
+                 * KK_PRESENT_LOG=1 prints both times of every present. */
+                static int mode = -1, log = -1;
+                static uint32_t seq;
+                if (mode < 0) {
+                   const char *e = getenv("KK_PRESENT");
+-                  mode = e ? atoi(e) : 0;
++                  mode = e ? atoi(e) : 2;
+                   e = getenv("KK_PRESENT_LOG");
+                   log = e && e[0] == '1';
+                }

@@ -1,5 +1,5 @@
 From b6287ee3d6195943e19b8aa6bcf8d5d788ceb639 Mon Sep 17 00:00:00 2001
-From: LukeOkk <85941941+LukeOkk@users.noreply.github.com>
+From: SteamARM Project <steamarm@users.noreply.github.com>
 Date: Wed, 30 Sep 2026 02:08:32 -0300
 Subject: [PATCH 4/9] libartbase, runtime: map "low 4 GiB" requests in the heap
  reference window (SteamARM, HYPOTHESIS)
@@ -24,8 +24,6 @@ and art_quick_aput_obj index it with full addresses). The sentinel fault
 page, a fixed address below 4 GiB, is no longer a low_4gb request when the
 base is non-zero.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01L6ANQQienC2qRCeZBzUfuS
 ---
  libartbase/base/mem_map.cc | 20 +++++++++++++-------
  runtime/gc/heap.cc         |  7 +++++--

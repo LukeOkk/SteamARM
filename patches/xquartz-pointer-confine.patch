@@ -19,7 +19,7 @@
      }
  
      modifierFlags = [e modifierFlags];
-@@ -1370,3 +1375,175 @@
+@@ -1370,3 +1375,188 @@
      }
  }
  @end
@@ -40,13 +40,17 @@
 + *     in relative mode on macOS). The mouse still reports its motion, which
 + *     reaches the client as the pointer's Rel X / Rel Y valuators (XInput 2
 + *     raw motion: SDL 3 reads those), and every click lands in the window;
++ *   - the cursor hidden over a window that covers the whole screen (a
++ *     fullscreen game, grab or not): held the same way, at the screen's
++ *     centre, so that a hot corner cannot open Mission Control mid-game;
 + *   - confined and the cursor shown: the cursor is kept inside the box.
 + *
 + * Nothing is held while another application is active (Cmd-Tab gives the
 + * mouse back at once). XQUARTZ_POINTER_CONFINE=0 turns all of it off;
 + * XQUARTZ_PTR_DEBUG=1 logs the changes.
 + */
-+static volatile int xq_ptr_confined, xq_ptr_hidden;
++static volatile int xq_ptr_confined, xq_ptr_hidden, xq_ptr_fullscreen;
++static volatile int xq_ptr_fsbox[4];
 +/* Mission Control is open over the game (remoteLayerCocoa.m). */
 +static volatile int xq_ptr_suspended;
 +static volatile int xq_ptr_box[4];
@@ -76,8 +80,9 @@
 +static void
 +xq_ptr_apply(void)
 +{
-+    BOOL lock = xq_ptr_enabled() && xq_ptr_confined && xq_ptr_hidden && NSApp.active &&
-+                !xq_ptr_suspended;
++    BOOL lock = xq_ptr_enabled() && (xq_ptr_confined || xq_ptr_fullscreen) && xq_ptr_hidden &&
++                NSApp.active && !xq_ptr_suspended;
++    volatile int *box = xq_ptr_confined ? xq_ptr_box : xq_ptr_fsbox;
 +
 +    if (!xq_ptr_observer_active) {
 +        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -90,21 +95,23 @@
 +    }
 +
 +    if (lock && !xq_ptr_locked) {
-+        CGPoint centre = CGPointMake((xq_ptr_box[0] + xq_ptr_box[2]) / 2.0,
-+                                     (xq_ptr_box[1] + xq_ptr_box[3]) / 2.0);
++        CGPoint centre = CGPointMake((box[0] + box[2]) / 2.0,
++                                     (box[1] + box[3]) / 2.0);
 +        CGWarpMouseCursorPosition(centre);
 +        CGAssociateMouseAndMouseCursorPosition(false);
 +        xq_ptr_locked = YES;
 +        if (xq_ptr_debug())
-+            ErrorF("pointer: locked at %.0f,%.0f (box %d,%d-%d,%d)\n", centre.x, centre.y,
-+                   xq_ptr_box[0], xq_ptr_box[1], xq_ptr_box[2], xq_ptr_box[3]);
++            ErrorF("pointer: locked at %.0f,%.0f (box %d,%d-%d,%d, %s)\n", centre.x, centre.y,
++                   box[0], box[1], box[2], box[3],
++                   xq_ptr_confined ? "confined" : "fullscreen window");
 +    }
 +    else if (!lock && xq_ptr_locked) {
 +        CGAssociateMouseAndMouseCursorPosition(true);
 +        xq_ptr_locked = NO;
 +        if (xq_ptr_debug())
-+            ErrorF("pointer: released (confined %d, hidden %d, active %d, Mission Control %d)\n",
-+                   xq_ptr_confined, xq_ptr_hidden, (int)NSApp.active, xq_ptr_suspended);
++            ErrorF("pointer: released (confined %d, hidden %d, fullscreen %d, active %d, "
++                   "Mission Control %d)\n", xq_ptr_confined, xq_ptr_hidden, xq_ptr_fullscreen,
++                   (int)NSApp.active, xq_ptr_suspended);
 +    }
 +}
 +
@@ -129,13 +136,19 @@
 +
 +/* X server thread. */
 +void
-+XQPointerSetCursorHidden(int hidden)
++XQPointerSetCursorHidden(int hidden, int fullscreen, int x1, int y1, int x2, int y2)
 +{
-+    if (hidden == xq_ptr_hidden)
++    if (hidden == xq_ptr_hidden && fullscreen == xq_ptr_fullscreen)
 +        return;
++    xq_ptr_fsbox[0] = x1;
++    xq_ptr_fsbox[1] = y1;
++    xq_ptr_fsbox[2] = x2;
++    xq_ptr_fsbox[3] = y2;
 +    xq_ptr_hidden = hidden;
++    xq_ptr_fullscreen = fullscreen;
 +    if (xq_ptr_debug())
-+        ErrorF("pointer: cursor %s\n", hidden ? "hidden" : "shown");
++        ErrorF("pointer: cursor %s\n", !hidden ? "shown" :
++               fullscreen ? "hidden over a fullscreen window" : "hidden");
 +    dispatch_async(dispatch_get_main_queue(), ^{ xq_ptr_apply(); });
 +}
 +
@@ -197,14 +210,15 @@
 +}
 --- a/hw/xquartz/xpr/xprCursor.c
 +++ b/hw/xquartz/xpr/xprCursor.c
-@@ -55,6 +55,84 @@
+@@ -55,7 +55,86 @@
      QueryBestSizeProcPtr QueryBestSize;
      miPointerSpriteFuncPtr spriteFuncs;
  } QuartzCursorScreenRec, *QuartzCursorScreenPtr;
 +
 +/* SteamARM: pointer confinement honoured on macOS (X11Application.m). */
 +extern void XQPointerSetConfine(int confined, int x1, int y1, int x2, int y2);
-+extern void XQPointerSetCursorHidden(int hidden);
++extern void XQPointerSetCursorHidden(int hidden, int fullscreen,
++                                     int x1, int y1, int x2, int y2);
 +extern void XQPointerAfterWarp(void);
 +static ConstrainCursorProcPtr QuartzSavedConstrainCursor;
 +
@@ -260,7 +274,7 @@
 +                        pBox->x1 + ox, pBox->y1 + oy,
 +                        pBox->x2 + ox, pBox->y2 + oy);
 +}
-+
+ 
 +static void
 +QuartzConstrainCursor(DeviceIntPtr pDev, ScreenPtr pScreen, BoxPtr pBox)
 +{
@@ -279,19 +293,58 @@
 +    QuartzConfinedToWindow = pWin != NULL && pWin != pScreen->root;
 +    QuartzReportConfine(pScreen);
 +}
- 
++
  static DevPrivateKeyRec darwinCursorScreenKeyRec;
  #define darwinCursorScreenKey (&darwinCursorScreenKeyRec)
-@@ -223,6 +301,8 @@
-                 int y)
+ 
+@@ -211,6 +290,29 @@
+ QuartzUnrealizeCursor(DeviceIntPtr pDev, ScreenPtr pScreen, CursorPtr pCursor)
+ {
+     return TRUE;
++}
++
++/* Whether the sprite is over a toplevel that covers the whole screen: a
++ * fullscreen game. Such a game hiding the cursor is in mouse-look even when
++ * it holds no grab -- the SDL 3 in Counter-Strike 2 gives up grabbing for
++ * good once a grab fails for five seconds (broken_pointer_grab), and the
++ * macOS cursor then went on to the hot corners: Mission Control opened in
++ * the middle of a game and the key held at that moment stayed down
++ * (2026-12-08). */
++static Bool
++QuartzSpriteOverFullscreen(DeviceIntPtr pDev, ScreenPtr pScreen)
++{
++    WindowPtr pWin = pDev ? GetSpriteWindow(pDev) : NULL;
++
++    if (pWin == NULL || pWin == pScreen->root)
++        return FALSE;
++    while (pWin->parent != NULL && pWin->parent != pScreen->root)
++        pWin = pWin->parent;
++    if (pWin->parent == NULL || !pWin->viewable)
++        return FALSE;
++    return pWin->drawable.x <= 0 && pWin->drawable.y <= 0 &&
++           pWin->drawable.x + (int)pWin->drawable.width >= pScreen->width &&
++           pWin->drawable.y + (int)pWin->drawable.height >= pScreen->height;
+ }
+ 
+ /*
+@@ -224,6 +326,16 @@
  {
      QuartzCursorScreenPtr ScreenPriv = CURSOR_PRIV(pScreen);
-+
-+    XQPointerSetCursorHidden(QuartzCursorIsInvisible(pCursor));
  
++    {
++        int ox = pScreen->x + darwinMainScreenX;
++        int oy = pScreen->y + darwinMainScreenY;
++        Bool hidden = QuartzCursorIsInvisible(pCursor);
++
++        XQPointerSetCursorHidden(hidden,
++                                 hidden && QuartzSpriteOverFullscreen(pDev, pScreen),
++                                 ox, oy, ox + pScreen->width, oy + pScreen->height);
++    }
++
      if (!XQuartzServerVisible)
          return;
-@@ -293,6 +373,7 @@
+ 
+@@ -293,6 +405,7 @@
          sy = pScreen->y + darwinMainScreenY;
  
          CGWarpMouseCursorPosition(CGPointMake(sx + x, sy + y));
@@ -299,7 +352,7 @@
      }
  
      miPointerWarpCursor(pDev, pScreen, x, y);
-@@ -370,6 +451,11 @@
+@@ -370,6 +483,11 @@
      PointPriv->spriteFuncs->SetCursor = QuartzSetCursor;
      PointPriv->spriteFuncs->MoveCursor = QuartzMoveCursor;
  

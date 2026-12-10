@@ -1656,6 +1656,7 @@ fn run_linux_fex(name: &str, verb: &str, raw_args: &[OsString]) -> Result<()> {
     if env::var_os("tu_override_uncached_as_cache_coherent").is_none() {
         env::set_var("tu_override_uncached_as_cache_coherent", "true");
     }
+    let overlay = guest_overlay_preload(env::var_os("LD_PRELOAD"));
     env::remove_var("LD_PRELOAD");
 
     let mut command = Command::new(&fex);
@@ -1692,6 +1693,14 @@ fn run_linux_fex(name: &str, verb: &str, raw_args: &[OsString]) -> Result<()> {
             .env("SteamAppId", "730")
             .env("SteamGameId", "730")
             .env("SteamOverlayGameId", "730");
+        // Steam's overlay: the x86_64 renderer Steam put in LD_PRELOAD, for
+        // the x86 game only (FEX passes the variable on to its guest; FEX's
+        // own arm64 loader skips the x86 file with one line on stderr). The
+        // overlay's Vulkan layer joins the chain in the guest Vulkan thunk.
+        if let Some(renderer) = &overlay {
+            say(name, &format!("Steam overlay: {}", renderer.display()));
+            command.env("LD_PRELOAD", renderer);
+        }
     } else {
         command
             .arg("/bin/bash")
@@ -1707,6 +1716,22 @@ fn run_linux_fex(name: &str, verb: &str, raw_args: &[OsString]) -> Result<()> {
         let _ = fs::remove_file(path);
     }
     process::exit(status.code().unwrap_or(128));
+}
+
+// The x86_64 gameoverlayrenderer.so among Steam's LD_PRELOAD entries
+// (ubuntu12_64), unless the overlay is turned off (STEAMARM_OVERLAY=0).
+fn guest_overlay_preload(preload: Option<OsString>) -> Option<PathBuf> {
+    if env_nonempty("STEAMARM_OVERLAY").as_deref() == Some("0") {
+        return None;
+    }
+    let preload = preload?;
+    preload
+        .to_string_lossy()
+        .split([':', ' '])
+        .map(PathBuf::from)
+        .find(|path| {
+            path.ends_with("ubuntu12_64/gameoverlayrenderer.so") && path.is_absolute()
+        })
 }
 
 fn run() -> Result<()> {

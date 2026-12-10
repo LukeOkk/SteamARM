@@ -1,5 +1,5 @@
 From e0040d1a380451e9a3cc5bb38c0eea0fdaa3e160 Mon Sep 17 00:00:00 2001
-From: LukeOkk <85941941+LukeOkk@users.noreply.github.com>
+From: SteamARM Project <steamarm@users.noreply.github.com>
 Date: Wed, 30 Sep 2026 05:03:37 -0300
 Subject: [PATCH 8/9] compiler: arm64 code for a heap reference base (SteamARM,
  HYPOTHESIS)
@@ -47,8 +47,6 @@ HeapOperand() and the 61 dereferences through it (C10) are unchanged: they
 use the X view, which now holds the full pointer. Card marking uses the full
 address, matching the runtime's card table over the window.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01L6ANQQienC2qRCeZBzUfuS
 ---
  compiler/optimizing/code_generator_arm64.cc   | 128 ++++++++++++++----
  .../optimizing/code_generator_vector_arm64.cc |   7 +-

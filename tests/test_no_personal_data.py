@@ -13,7 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 PATTERNS = {
     "home directory": re.compile(r"/Users/(?!runner\b|Shared\b|you\b|me\b|<|\$|\{|USER\b|name\b|username\b)[A-Za-z][\w.-]*"),
     "e-mail address": re.compile(r"\b[\w.+-]+@(?!users\.noreply\.github\.com|noreply\.github\.com|anthropic\.com|example\.(?:com|org))"
-                                 r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|net|org|me|io|dev|uy|ar|es|mx|br)\b"),
+                                 r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|net|org|me|io|dev|uy|ar|es|mx|br|test)\b"),
     "private network address": re.compile(r"\b192\.168\.\d{1,3}\.\d{1,3}\b"),
     "time zone": re.compile(r"\b(?:America|Europe|Asia|Africa|Australia)/[A-Z][a-z]+(?:_[A-Z][a-z]+)?\b"),
 }
@@ -55,7 +55,7 @@ class NoPersonalData(unittest.TestCase):
     def test_patterns(self):
         self.assertTrue(PATTERNS["home directory"].search("cd /Users/alice/x"))
         self.assertFalse(PATTERNS["home directory"].search("/Users/runner/work and /Users/Shared"))
-        self.assertTrue(PATTERNS["e-mail address"].search("mail bob.smith@gmail.com"))
+        self.assertTrue(PATTERNS["e-mail address"].search("mail alice@example.test"))
         self.assertFalse(PATTERNS["e-mail address"].search("1+x@users.noreply.github.com noreply@anthropic.com"))
         self.assertTrue(PATTERNS["private network address"].search("dns 192.168.0.1"))
         self.assertTrue(PATTERNS["time zone"].search("TZ=Europe/Madrid"))

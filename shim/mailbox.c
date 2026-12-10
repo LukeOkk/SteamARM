@@ -37,6 +37,8 @@
 // than its window: shim/scaler.c makes its window-sized swapchain one of
 // these, and its pass draws into the images here before each present.
 // LXRT_VK_DEBUG=1 reports frames shown and dropped.
+// LXRT_VK_LOW_LATENCY=0 lets the game run up to RING frames ahead of the GPU
+// (by default it waits, in its present, for the frame before to be done).
 // LXRT_VK_PROBE=1 reads back one shown frame in every 120 and prints the
 // mean colour of eight zones of it (4 x 2): what the game drew, without a
 // capture of the screen ("the picture is white": is it the game's image?).
@@ -213,6 +215,16 @@ VkResult lxrt_inner_vkQueueSubmit2KHR(VkQueue q, uint32_t n, const VkSubmitInfo2
     VkResult r = lxrt_mvk_vkQueueSubmit2KHR(q, n, s, f);
     queue_unlock();
     return r;
+}
+
+static int low_latency(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("LXRT_VK_LOW_LATENCY");
+        v = !(e && e[0] == '0');
+    }
+    return v;
 }
 
 static int debug(void)
@@ -865,6 +877,19 @@ VkResult lxrt_mailbox_present(VkQueue q, VkSwapchainKHR sc, uint32_t i, const Vk
             snap_write(m);
         if (probing())
             probe_report(m);
+    }
+
+    // Low latency: the game's thread goes on to its next frame only once the
+    // GPU has finished the frame before this one (and its copy: the same
+    // queue, after it). The game's acquire never waits here, so a game whose
+    // GPU work is the limit ran up to RING frames ahead of the screen --
+    // Counter-Strike 2 at 46 frames a second (MSAA 4x) with the mouse and the
+    // keys answering ~85 ms late (2026-12-08). One frame queued keeps the GPU
+    // busy while the CPU builds the next. LXRT_VK_LOW_LATENCY=0: as before.
+    if (low_latency()) {
+        uint32_t prev = (slot + RING - 1) % RING;
+        if (m->pending[prev])
+            lxrt_mvk_vkWaitForFences(m->dev, 1, &m->fence[prev], VK_TRUE, UINT64_MAX);
     }
 
     // The driver's present is done: the next acquire may start.
